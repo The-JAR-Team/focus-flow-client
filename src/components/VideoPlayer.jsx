@@ -1,1484 +1,349 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'react-toastify';
 import YouTube from 'react-youtube';
-import { Bar } from 'react-chartjs-2';
-import '../styles/VideoPlayer.css';
-import '../styles/TriviaVideoPage.css'; // Add this import for button styles
-import '../styles/QuestionTimeline.css'; // Import the CSS for QuestionTimeline
-import '../styles/SummaryTimeline.css'; // Import the CSS for SummaryTimeline
-import '../styles/TimelineControls.css'; // Import the CSS for timeline controls
+import { formatClock, parseTimestamp } from '../lib/content';
+import { CENTER, createGazeMonitor, estimateGaze } from '../lib/engagement';
+import { pickQuestion, shuffledAnswers } from '../lib/questions';
+import { announce } from '../services/changes';
+import {
+  getAnsweredIds, getSettings, saveAnsweredIds, saveSettings,
+} from '../services/localSettings';
+import { startWatchLog } from '../services/watchService';
+import useContent, { useContentLanguage } from '../hooks/useContent';
+import useEngagement from '../hooks/useEngagement';
+import usePlaybackProgress from '../hooks/usePlaybackProgress';
+import AttentionControls from './AttentionControls';
+import ContentStatus from './ContentStatus';
+import LanguagePicker from './LanguagePicker';
+import { DecisionModal, QuestionModal } from './QuestionModals';
+import QuestionTimeline from './QuestionTimeline';
+import Segmented from './Segmented';
+import Spinner from './Spinner';
+import SummaryTimeline from './SummaryTimeline';
 
-import {
-  fetchLastWatchTime,
-  resetTracking,
-  updateLatestLandmark,
-  handleVideoPause,
-  handleVideoResume,
-  handleVideoSeek,
-  handleTrackingReset,
-  setModelResultCallback,
-  setBufferUpdateCallback,
-  setFaceMeshErrorCallback,
-  cancelAllRequests,
-  getSessionStatus,
-  REQUIRED_FRAMES,
-} from '../services/videos';
-import {
-  resetSessionAndGetNewTicket
-} from '../services/ticketService';
-import {
-  setEngagementDetectionEnabled,
-  getEngagementDetectionEnabled,
-  setVideoPlaying,
-  startManualTrigger,
-  handleEngagementDetection,
-  estimateGaze,
-  canAskQuestion,
-  markQuestionAsked,
-  setGazeSensitivity
-} from '../services/videoLogic';
-import { initializeOnnxModel, predictEngagement } from '../services/engagementOnnxService';
-import {
-  fetchQuestionsWithRetry,
-  handleResetAnsweredQuestions as serviceResetAnsweredQuestions,
-  handlePlotResults as servicePlotResults,
-  handleAllPlotResults as serviceAllPlotResults,
-  handleLanguageChange as serviceHandleLanguageChange,
-  parseTimeToSeconds,
-  shuffleAnswers,
-  getAvailableQuestions,
-  selectNextQuestion
-} from '../services/videoPlayerService';
-import {
-  formatTime
-} from '../services/questionTimelineService';
-import { fetchVideoSummary } from '../services/summaryTimelineService';
+const FocusHistory = lazy(() => import('./FocusHistory')); // chart.js is large
 
-import {
-  Chart as ChartJS,
-  BarElement,
-  CategoryScale,
-  LinearScale,
-  TimeScale,
-  Title,
-  Tooltip,
-  Legend,
-} from 'chart.js';
-import { QuestionModal, DecisionModal } from './QuestionModals';
-import useFaceMesh from '../hooks/useFaceMesh';
-import QuestionTimeline from './QuestionTimeline'; // Import the question timeline component
-import SummaryTimeline from './SummaryTimeline'; // Import the summary timeline component
-import VideoPlayerStatus from './VideoPlayerStatus';
-import VideoPlayerDebugTools from './VideoPlayerDebugTools';
+const PLAYING = 1;
+const PAUSED = 2;
+const ENDED = 0;
+const LOAD_TIMEOUT_MS = 12000;
 
-import EyeDebugger from './EyeDebugger';
-ChartJS.register(BarElement, CategoryScale, LinearScale, TimeScale, Title, Tooltip, Legend);
+const TIMELINES = [
+  { id: 'question', label: 'Questions' },
+  { id: 'summary', label: 'Summary' },
+];
 
-window.noStop = false;
+const PLAYER_ERRORS = {
+  100: 'This video was removed or is private.',
+  101: 'The owner does not allow this video to be played here.',
+  150: 'The owner does not allow this video to be played here.',
+};
 
-function VideoPlayer({ lectureInfo, mode, onVideoPlayerReady }) {
+const exitFullscreen = () => {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+};
+
+/**
+ * Mount with a `key` per video: all state in here belongs to one viewing.
+ * `isResumed` says that `startTime` is where the viewer stopped last time.
+ */
+function VideoPlayer({ video, startTime, isResumed }) {
+  const videoId = video.external_id;
   const webcamRef = useRef(null);
   const playerRef = useRef(null);
-  const systemPauseRef = useRef(false);
-  const lastGazeTime = useRef(Date.now());
-  const lastQuestionAnsweredTime = useRef(0);
+  const wasInterrupted = useRef(false);
+  const hasStopped = useRef(false);
 
-  const [disableEngagementLogic, setDisableEngagementLogic] = useState(false);
-  const [debugTriggerActive, setDebugTriggerActive] = useState(false);
+  const [showResumeNotice, setShowResumeNotice] = useState(isResumed);
+  const [playerProblem, setPlayerProblem] = useState(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [pauseStatus, setPauseStatus] = useState('Loading');
 
-  const [initialPlaybackTime, setInitialPlaybackTime] = useState(0);
-  const [sendIntervalSeconds, setSendIntervalSeconds] = useState(2);
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [pauseStatus, setPauseStatus] = useState('Playing');
-  const [userPaused, setUserPaused] = useState(false);
-  const [isVideoPaused, setIsVideoPaused] = useState(false);
+  // --- quiz and summary content -------------------------------------------
+  const [language, setLanguage] = useContentLanguage();
+  const [timelineType, setTimelineType] = useState('question');
+  const [showTimeline, setShowTimeline] = useState(true);
+  const questions = useContent('questions', videoId, language);
+  const summary = useContent('summary', videoId, language, showTimeline && timelineType === 'summary');
 
-  const [chartData, setChartData] = useState({ labels: [], datasets: [] });
-  const [resultsChartData, setResultsChartData] = useState({ labels: [], datasets: [] });
-  const [showResultsChart, setShowResultsChart] = useState(false);
+  const [answeredIds, setAnsweredIds] = useState(() => getAnsweredIds(videoId));
+  const [activeQuestion, setActiveQuestion] = useState(null);
+  const [wasCorrect, setWasCorrect] = useState(null);
+  const lastAskedId = useRef(null);
 
-  const [resultsAllChartData, setAllResultsChartData] = useState({ labels: [], datasets: [] });
-  const [showAllResultsChart, setAllShowResultsChart] = useState(false);
+  // --- attention tracking --------------------------------------------------
+  const [settings, setSettings] = useState(getSettings);
+  const [gaze, setGaze] = useState('');
+  const [gazeMonitor] = useState(() => createGazeMonitor());
+  const [watchLog] = useState(() => startWatchLog(videoId)); // null for guests
 
-  const [loaded, setLoaded] = useState(false);
+  const changeSettings = (changes) => {
+    setSettings((previous) => ({ ...previous, ...changes }));
+    saveSettings(changes);
+    gazeMonitor.reset();
+  };
 
-  const [questions, setQuestions] = useState([]);
-  const [answeredQIDs, setAnsweredQIDs] = useState(() => {
-    const stored = localStorage.getItem(`answeredQuestions_${lectureInfo.videoId}`);
-    return stored ? JSON.parse(stored) : [];
+  const { currentTime, sync } = usePlaybackProgress({
+    playerRef,
+    isPlaying,
+    startTime,
+    // Afterwards, pages that show how far somebody got have to load again.
+    onSave: (seconds) => watchLog?.flush(seconds).then(() => announce('library')),
   });
-  useEffect(() => {
-    localStorage.setItem(`answeredQuestions_${lectureInfo.videoId}`, JSON.stringify(answeredQIDs));
-  }, [answeredQIDs, lectureInfo.videoId]);
-  const [currentQuestion, setCurrentQuestion] = useState(null);
-  const [decisionPending, setDecisionPending] = useState(null);
-  const [stats, setStats] = useState({ correct: 0, wrong: 0 });
 
-  const [faceMeshStatus, setFaceMeshStatus] = useState('Initializing');
-  const [showRetryButton, setShowRetryButton] = useState(false);
-  const [faceMeshEnabled, setFaceMeshEnabled] = useState(true);
-  const [faceMeshError, setFaceMeshError] = useState(false);
+  const askQuestion = () => {
+    const player = playerRef.current;
+    if (!player || activeQuestion) return;
+    exitFullscreen();
+    wasInterrupted.current = true;
+    player.pauseVideo();
 
-  const handleFaceMeshRetry = () => {
-    setShowRetryButton(false);
-    setFaceMeshStatus('Initializing');
-    setFaceMeshEnabled(false);
-    setTimeout(() => {
-      setFaceMeshEnabled(true);
-    }, 1000);
-  };
-
-  const handleFaceMeshErrorState = useCallback((isError) => {
-    setFaceMeshError(isError);
-    if (isError) {
-      setFaceMeshStatus('FaceMesh Error - Please refresh the page');
-      setShowRetryButton(true);
-    }
-  }, []);
-
-  const [selectedLanguage, setSelectedLanguage] = useState('English');
-  const [hebrewQuestions, setHebrewQuestions] = useState([]);
-  const [englishQuestions, setEnglishQuestions] = useState([]);
-  const [isHebrewLoading, setIsHebrewLoading] = useState(true);
-  const [isEnglishLoading, setIsEnglishLoading] = useState(true);
-  
-  const [hebrewStatus, setHebrewStatus] = useState(null);
-  const [englishStatus, setEnglishStatus] = useState(null);
-  const [retryCount, setRetryCount] = useState({ hebrew: 0, english: 0 });
-
-  const [faceMeshReady, setFaceMeshReady] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0); // State for current video time
-  const [playerHeight, setPlayerHeight] = useState(390); // Default player height
-  const [showTimeline, setShowTimeline] = useState(true); // State for timeline visibility
-  const [timelineType, setTimelineType] = useState('question'); // question or summary
-  const [summaryData, setSummaryData] = useState(null);
-  const [isSummaryLoading, setIsSummaryLoading] = useState(false);
-
-  const [noClientPause, setNoClientPause] = useState(false);
-
-  const immediateGaze = useRef('Looking center');
-  const immediateGazeChangeTime = useRef(Date.now());
-  const stableGaze = useRef('Looking center');
-  const stableGazeChangeTime = useRef(Date.now());
-
-  const SMOOTHING_MS = 300;
-  const CENTER_THRESHOLD_MS = 100;
-  const AWAY_THRESHOLD_MS = 400;
-
-  const MODEL_THRESHOLD = -1.0;  const [lastModelResult, setLastModelResult] = useState(null);
-  
-  // ONNX-related state for VideoPlayer engagement processing
-  const [onnxModelReady, setOnnxModelReady] = useState(false);
-  const [onnxStatus, setOnnxStatus] = useState('Loading ONNX model...');
-  const [videoEngagementScore, setVideoEngagementScore] = useState(null);
-  const [videoEngagementClass, setVideoEngagementClass] = useState('');
-  const sendingIntervalRef = useRef(null);
-  
-  // Buffer tracking state
-  const [bufferFrames, setBufferFrames] = useState(0);
-  const [requestsSent, setRequestsSent] = useState(0);
-    // Session tracking state
-  const [sessionStatus, setSessionStatus] = useState(null);
-  const [showStatusInfo, setShowStatusInfo] = useState(true);
-
-  // Update session status periodically
-  useEffect(() => {
-    const updateSessionStatus = () => {
-      const status = getSessionStatus();
-      setSessionStatus(status);
-    };
-
-    // Update immediately and then every 5 seconds
-    updateSessionStatus();
-    const sessionInterval = setInterval(updateSessionStatus, 5000);
-
-    return () => clearInterval(sessionInterval);
-  }, []);
-
-  const [sensitivity, setSensitivity] = useState(7);
-  const [currentGaze, setCurrentGaze] = useState(''); // track current gaze
-
-  const [hebrewFetchInterval, setHebrewFetchInterval] = useState(null);
-  const [englishFetchInterval, setEnglishFetchInterval] = useState(null);
-
-  // Add AbortController refs
-  const hebrewAbortController = useRef(new AbortController());
-  const englishAbortController = useRef(new AbortController());
-
-  useEffect(() => {
-    setGazeSensitivity(sensitivity);
-  }, [sensitivity]);
-  useEffect(() => {
-    console.log('🔄 Setting up video tracking');
-    
-    // Create new abort controllers when the component mounts
-    hebrewAbortController.current = new AbortController();
-    englishAbortController.current = new AbortController();
-
-    // Set up buffer update callback
-    setBufferUpdateCallback((bufferInfo) => {
-      setBufferFrames(bufferInfo.currentFrames);
-      setRequestsSent(bufferInfo.requestsSent);
-
-      // Check for FaceMesh error flag from buffer update
-      if (bufferInfo.hasError && !faceMeshError) {
-        setFaceMeshError(true);
-        setFaceMeshStatus('FaceMesh Error - Please refresh the page');
-        setShowRetryButton(true);
-      }
-    });
-
-    // Set up FaceMesh error callback
-    setFaceMeshErrorCallback((isError) => {
-      setFaceMeshError(isError);
-      if (isError) {
-        setFaceMeshStatus('FaceMesh Error - Please refresh the page');
-        setShowRetryButton(true);
-      }
-    });
-    
-    return () => {
-      console.log('🛑 Cleaning up ALL video resources');
-      
-      // Cancel all pending network requests
-      try {
-        hebrewAbortController.current.abort();
-        englishAbortController.current.abort();
-        cancelAllRequests(); // Cancel any other pending requests
-      } catch (e) {
-        console.error('Error during request cancellation:', e);
-      }
-        // Stop tracking and intervals
-      resetTracking();
-      const finalTime = playerRef.current?.getCurrentTime() || 0;
-      handleVideoPause(finalTime);
-      setModelResultCallback(null);
-      setBufferUpdateCallback(null);
-      setFaceMeshErrorCallback(null);
-      setVideoPlaying(false);
-      
-      // Clear question fetch intervals
-      if (hebrewFetchInterval) {
-        clearInterval(hebrewFetchInterval);
-        setHebrewFetchInterval(null);
-      }
-      if (englishFetchInterval) {
-        clearInterval(englishFetchInterval);
-        setEnglishFetchInterval(null);
-      }
-      
-      console.log('🧹 Video player cleanup complete');
-    };
-  }, [hebrewFetchInterval, englishFetchInterval]);
-
-  useEffect(() => {
-    let mounted = true;
-    fetchLastWatchTime(lectureInfo.videoId).then((time) => {
-      if (mounted) {
-        setInitialPlaybackTime(time);
-        console.log('⏩ Last watched time fetched:', time);
-      }
-    });
-    return () => { mounted = false; };
-  }, [lectureInfo.videoId]);
-
-  const userPausedRef = useRef(userPaused);
-  useEffect(() => {
-    userPausedRef.current = userPaused;
-  }, [userPaused]);
-
-  const questionsRef = useRef(questions);
-  useEffect(() => {
-    questionsRef.current = questions;
-  }, [questions]);
-
-  const questionActiveRef = useRef(null);
-  useEffect(() => {
-    questionActiveRef.current = currentQuestion;
-  }, [currentQuestion]);
-  // Track last known time for seek detection
-  const lastKnownTime = useRef(0);
-  const lastTimeUpdate = useRef(Date.now());
-  
-  useEffect(() => {
-    let intervalId = null;
-    if (isPlaying && playerRef.current) {
-      intervalId = setInterval(() => {
-        const time = playerRef.current?.getCurrentTime() || 0;
-        const now = Date.now();
-        const timeDiff = Math.abs(time - lastKnownTime.current);
-        const realTimeDiff = (now - lastTimeUpdate.current) / 1000;
-        
-        // Detect seek: if video time jumped more than 2 seconds compared to real time passed
-        if (timeDiff > 2 && realTimeDiff < timeDiff - 1) {
-          console.log(`🎯 Seek detected: ${lastKnownTime.current.toFixed(1)}s → ${time.toFixed(1)}s`);
-          handleVideoSeek(lastKnownTime.current, time);
-        }
-        
-        lastKnownTime.current = time;
-        lastTimeUpdate.current = now;
-        setCurrentTime(time);
-      }, 1000); // Update every second
-    } else {
-      clearInterval(intervalId);
-    }
-    return () => clearInterval(intervalId); // Cleanup interval on unmount or when isPlaying changes
-  }, [isPlaying]); // Rerun effect when isPlaying changes
-
-  // Update session status periodically
-  useEffect(() => {
-    const updateSessionStatus = async () => {
-      try {
-        const status = await getSessionStatus();
-        setSessionStatus(status);
-      } catch (error) {
-        console.warn('Failed to get session status:', error);
-        setSessionStatus(null);
-      }
-    };
-
-    // Update immediately
-    updateSessionStatus();
-
-    // Update every 5 seconds
-    const statusInterval = setInterval(updateSessionStatus, 5000);
-
-    return () => clearInterval(statusInterval);
-  }, []);
-
-  const handleNoClientPauseToggle = () => {
-    // First stop all existing tracking
-    resetTracking();
-    
-    // Then update the mode
-    window.noStop = !noClientPause;
-    setNoClientPause(prev => !prev);
-    console.log(`🎮 No Client Pause ${!noClientPause ? 'Enabled' : 'Disabled'}`);
-    
-    // Finally restart tracking with clean state
-    setTimeout(() => {
-      if (playerRef.current) {
-        handleVideoResume(
-          lectureInfo.videoId,
-          'basic',
-          sendIntervalSeconds,
-          () => playerRef.current?.getCurrentTime() || 0
-        );
-      }
-    }, 500);
-  };
-
-  const handleEngagementLogicToggle = useCallback(() => {
-    const newState = !disableEngagementLogic;
-    setDisableEngagementLogic(newState);
-    setEngagementDetectionEnabled(!newState);
-  }, [disableEngagementLogic]);
-
-  useEffect(() => {
-    setTimeout(() => setLoaded(true), 1000);
-    
-    // Clear existing resources before creating new ones
-    if (hebrewFetchInterval) clearInterval(hebrewFetchInterval);
-    if (englishFetchInterval) clearInterval(englishFetchInterval);
-    
-    // Cancel any in-flight requests
-    hebrewAbortController.current.abort();
-    englishAbortController.current.abort();
-    hebrewAbortController.current = new AbortController();
-    englishAbortController.current = new AbortController();
-    
-    if (mode === 'question') {
-      console.log("[DEBUG] Starting questions fetch for:", lectureInfo.videoId);
-      
-      // Initial fetch for Hebrew with abort signal
-      fetchQuestionsWithRetry(
-        lectureInfo.videoId,
-        'Hebrew',
-        setHebrewStatus,
-        setIsHebrewLoading,
-        setHebrewQuestions,
-        selectedLanguage,
-        questionsRef,
-        setQuestions,
-        hebrewAbortController.current
-      ).then(result => {
-        // Only setup interval if not cancelled and pending
-        if (result.pending && !result.cancelled) {
-          // Setup retry interval for Hebrew
-          setRetryCount(prev => ({ ...prev, hebrew: 1 }));
-          let attempt = 1;
-          const intervalId = setInterval(() => {
-            // Check if component is still mounted via abort signal
-            if (hebrewAbortController.current.signal.aborted) {
-              clearInterval(intervalId);
-              return;
-            }
-            
-            attempt++;
-            setRetryCount(prev => ({ ...prev, hebrew: attempt }));
-            setHebrewStatus(`Building questions... (${attempt})`);
-            
-            fetchQuestionsWithRetry(
-              lectureInfo.videoId,
-              'Hebrew',
-              setHebrewStatus,
-              setIsHebrewLoading,
-              setHebrewQuestions,
-              selectedLanguage,
-              questionsRef,
-              setQuestions,
-              hebrewAbortController.current
-            ).then(result => {
-              if (result.success || !result.pending || result.cancelled) {
-                clearInterval(intervalId);
-                setHebrewFetchInterval(null);
-              }
-            }).catch(() => {
-              clearInterval(intervalId);
-              setHebrewFetchInterval(null);
-            });
-            
-            // Stop after 15 attempts
-            if (attempt >= 15) {
-              clearInterval(intervalId);
-              setHebrewFetchInterval(null);
-              setHebrewStatus(`Timed out waiting for questions`);
-            }
-          }, 5000);
-          
-          setHebrewFetchInterval(intervalId);
-        }
-      }).catch(err => {
-        console.error("Error in Hebrew question fetch:", err);
-      });
-      
-      // Similar update for English with abort signal
-      fetchQuestionsWithRetry(
-        lectureInfo.videoId,
-        'English',
-        setEnglishStatus,
-        setIsEnglishLoading,
-        setEnglishQuestions,
-        selectedLanguage,
-        questionsRef,
-        setQuestions,
-        englishAbortController.current
-      ).then(result => {
-        if (result.pending && !result.cancelled) {
-          // Setup retry interval for English
-          setRetryCount(prev => ({ ...prev, english: 1 }));
-          let attempt = 1;
-          const intervalId = setInterval(() => {
-            // Check if component is still mounted via abort signal
-            if (englishAbortController.current.signal.aborted) {
-              clearInterval(intervalId);
-              return;
-            }
-            
-            attempt++;
-            setRetryCount(prev => ({ ...prev, english: attempt }));
-            setEnglishStatus(`Building questions... (${attempt})`);
-            
-            fetchQuestionsWithRetry(
-              lectureInfo.videoId,
-              'English',
-              setEnglishStatus,
-              setIsEnglishLoading,
-              setEnglishQuestions,
-              selectedLanguage,
-              questionsRef,
-              setQuestions,
-              englishAbortController.current
-            ).then(result => {
-              if (result.success || !result.pending || result.cancelled) {
-                clearInterval(intervalId);
-                setEnglishFetchInterval(null);
-              }
-            }).catch(() => {
-              clearInterval(intervalId);
-              setEnglishFetchInterval(null);
-            });
-            
-            // Stop after 15 attempts
-            if (attempt >= 15) {
-              clearInterval(intervalId);
-              setEnglishFetchInterval(null);
-              setEnglishStatus(`Timed out waiting for questions`);
-            }
-          }, 5000);
-          
-          setEnglishFetchInterval(intervalId);
-        }
-      }).catch(err => {
-        console.error("Error in English question fetch:", err);
-      });
-    }
-    
-    return () => {
-      // Cancel ongoing operations when dependencies change
-      hebrewAbortController.current.abort();
-      englishAbortController.current.abort();
-      
-      if (hebrewFetchInterval) {
-        clearInterval(hebrewFetchInterval);
-        setHebrewFetchInterval(null);
-      }
-      if (englishFetchInterval) {
-        clearInterval(englishFetchInterval);
-        setEnglishFetchInterval(null);
-      }
-    };
-  }, [lectureInfo.videoId, mode, selectedLanguage]);
-
-  // Function to check and exit fullscreen if active
-  const exitFullScreenIfActive = useCallback(() => {
-    if (document.fullscreenElement || 
-        document.webkitFullscreenElement || 
-        document.mozFullScreenElement ||
-        document.msFullscreenElement) {
-      console.log('🖥️ Exiting fullscreen mode for question');
-      if (document.exitFullscreen) {
-        document.exitFullscreen();
-      } else if (document.webkitExitFullscreen) {
-        document.webkitExitFullscreen();
-      } else if (document.mozCancelFullScreen) {
-        document.mozCancelFullScreen();
-      } else if (document.msExitFullscreen) {
-        document.msExitFullscreen();
-      }
-      return true;
-    }
-    return false;
-  }, []);
-
-  const handleLowEngagement = useCallback(() => {
-    if (!isPlaying || currentQuestion || isHebrewLoading || isEnglishLoading) return;
-    
-    if (playerRef.current) {
-      // Exit fullscreen if active before showing the question
-      exitFullScreenIfActive();
-      
-      playerRef.current.pauseVideo();
-      setIsPlaying(false);
-      systemPauseRef.current = true;
-    }
-
-    if (mode === 'question' && canAskQuestion()) {
-      const currentVideoTime = playerRef.current?.getCurrentTime() || 0;
-      // Use fallback to Hebrew questions if English selection yields no questions
-      let questionPool = questionsRef.current;
-      if (selectedLanguage === 'English' && questionPool.length === 0 && hebrewQuestions.length > 0) {
-        console.log('[DEBUGQ] English questions empty, falling back to Hebrew questions');
-        questionPool = hebrewQuestions;
-      }
-      const availableQuestions = getAvailableQuestions(
-        currentVideoTime,
-        questionPool,
-        answeredQIDs
-      );
-      
-      console.log('debugg: availableQuestions:', availableQuestions);
-
-      if (availableQuestions.length === 0) {
-        console.log('debugg: no questions available for this segment');
-        setCurrentQuestion({ text: '', answers: [] });
-        return;
-      }
-
-      const nextQuestion = selectNextQuestion(availableQuestions);
-      console.log('debugg: nextQuestion to ask:', nextQuestion);
-      if (nextQuestion) {
-        markQuestionAsked();
-        setCurrentQuestion({
-          q_id: nextQuestion.q_id,
-          text: nextQuestion.question,
-          answers: shuffleAnswers(nextQuestion, selectedLanguage),
-          originalTime: parseTimeToSeconds(nextQuestion.question_origin),
-          endTime: parseTimeToSeconds(nextQuestion.question_explanation_end)
-        });
-      }
-    }
-  }, [
-    isPlaying, currentQuestion, mode, selectedLanguage,
-    answeredQIDs, isHebrewLoading, isEnglishLoading, exitFullScreenIfActive
-  ]);
-  const handleVideoPlayback = useCallback((newGaze) => {
-    // Log every gaze event
-    //console.log('[DEBUGQ] handleVideoPlayback incoming gaze:', newGaze);
-    
-    // Skip only if engagement detection is disabled
-    if (!getEngagementDetectionEnabled()) return;
-    
-    // Skip if player reference is null (component is unmounting or between videos)
-    if (!playerRef.current) {
-      console.warn('[DEBUGQ] Player reference is null, skipping video playback handling');
+    const question = pickQuestion(
+      questions.content || [], player.getCurrentTime(), answeredIds, lastAskedId.current,
+    );
+    if (!question) {
+      setActiveQuestion({ language });
       return;
     }
-
-    // Proceed with engagement detection
-    handleEngagementDetection({
-      newGaze,
-      immediateGaze,
-      immediateGazeChangeTime,
-      stableGaze,
-      stableGazeChangeTime,
-      isPlaying,
-      currentQuestion,
-      playerRef,
-      mode,
-      questionActiveRef,
-      userPausedRef,
-      SMOOTHING_MS,
-      CENTER_THRESHOLD_MS,
-      AWAY_THRESHOLD_MS,
-      handleLowEngagement,
-      setIsPlaying,
-      setPauseStatus,
-      setUserPaused
+    lastAskedId.current = question.q_id;
+    setActiveQuestion({
+      language,
+      id: question.q_id,
+      text: question.question,
+      answers: shuffledAnswers(question),
+      startTime: parseTimestamp(question.question_origin) || 0,
     });
-  }, [isPlaying, currentQuestion, mode, handleLowEngagement]);  // Add frame buffering state for VideoPlayer
-  const landmarkBufferRef = useRef([]);
-  const lastFrameTimeRef = useRef(0);
-  const videoFrameCountRef = useRef(0);
-  const videoLastFpsLogTimeRef = useRef(Date.now());
-  
-  // Constants for 10 FPS frame collection (matching EngagementMonitor)
-  const VIDEO_FRAME_INTERVAL = 100; // Collect frame every 100ms = 10 FPS
-  const VIDEO_REQUIRED_FRAMES = 100; // Buffer for 10 seconds at 10 FPS
-  const VIDEO_SEND_INTERVAL = 1000; // Send data every 1 second (matching EngagementMonitor)
+  };
 
-  // Initialize ONNX model for VideoPlayer engagement processing
+  const engagement = useEngagement({
+    videoRef: webcamRef,
+    enabled: settings.attention !== 'off',
+    isRunning: isPlaying,
+    intervalSeconds: settings.scoreInterval,
+    onFace: (landmarks) => {
+      const direction = landmarks ? estimateGaze(landmarks, settings.sensitivity) : '';
+      setGaze(direction);
+      if (settings.attention !== 'gaze' || !isPlaying) return;
+      if (gazeMonitor.isAway(direction || CENTER)) askQuestion();
+    },
+    onScore: ({ score, durationMs }) => {
+      watchLog?.add({
+        videoTime: playerRef.current?.getCurrentTime() || 0,
+        score,
+        intervalSeconds: settings.scoreInterval,
+        durationMs,
+      });
+      // Below 0.4 the model means "not engaged" or "nobody there".
+      if (settings.attention === 'model' && isPlaying && score < 0.4) askQuestion();
+    },
+  });
+
+  // --- player --------------------------------------------------------------
   useEffect(() => {
-    const initVideoEngagementModel = async () => {
-      try {
-        setOnnxStatus('Starting ONNX model initialization...');
-        const initialized = await initializeOnnxModel();
-        setOnnxModelReady(initialized);
-        if (!initialized) {
-          setOnnxStatus('Failed to initialize ONNX model');
-          console.warn("VideoPlayer: Failed to initialize ONNX model");
-        } else {
-          setOnnxStatus('ONNX model initialized successfully');
-          console.log("VideoPlayer: ONNX model initialized successfully");
-        }
-      } catch (error) {
-        setOnnxStatus(`Error initializing ONNX model: ${error.message}`);
-        console.error("VideoPlayer: Error initializing ONNX model:", error);
+    const timer = setTimeout(() => {
+      if (!playerRef.current) {
+        setPlayerProblem('YouTube is not responding.');
       }
-    };
-    
-    initVideoEngagementModel();
+    }, LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
   }, []);
 
-  // Initialize engagement data processing interval (similar to EngagementMonitor)
-  useEffect(() => {
-    if (onnxModelReady && !noClientPause) {
-      // Start processing engagement data at regular intervals
-      sendingIntervalRef.current = setInterval(async () => {
-        if (landmarkBufferRef.current.length < VIDEO_REQUIRED_FRAMES) {
-          console.log(`⚠️ VideoPlayer: Not enough frames yet (${landmarkBufferRef.current.length}/${VIDEO_REQUIRED_FRAMES})`);
-          return;
-        }          try {
-          // Get the most recent frames from the buffer
-          const relevantLandmarks = landmarkBufferRef.current
-            .slice(-VIDEO_REQUIRED_FRAMES);
-          
-          // Print the exactly 100 frames being sent to ONNX
-          console.log(`📊 VideoPlayer: Sending exactly ${relevantLandmarks.length} frames to ONNX`);
-          console.log(`🔍 VideoPlayer: Frame-by-frame analysis of data sent to ONNX:`);
-            relevantLandmarks.forEach((frame, frameIndex) => {
-            if (frame && frame.length > 0) {
-              const hasValidLandmarks = frame[0].x !== -1;
-              if (hasValidLandmarks) {
-                console.log(`  Frame ${frameIndex}: Valid landmarks (${frame.length} landmarks)`);
-                console.log(`    Sample landmarks:`, frame.slice(0, 3).map(l => ({
-                  x: l.x.toFixed(4),
-                  y: l.y.toFixed(4),
-                  z: l.z?.toFixed(4) || 'N/A'
-                })));
-              } else {
-                console.log(`  Frame ${frameIndex}: No face detected - landmarks:`, frame.slice(0, 3).map(l => ({
-                  x: l.x,
-                  y: l.y,
-                  z: l.z
-                })));
-              }
-            } else {
-              console.log(`  Frame ${frameIndex}: Empty/null frame`);
-            }
-          });
-          
-          // Summary statistics
-          const validFrames = relevantLandmarks.filter(frame => 
-            frame && frame.length > 0 && frame[0].x !== -1
-          ).length;
-          const placeholderFrames = relevantLandmarks.length - validFrames;
-          
-          console.log(`📈 VideoPlayer: Frame statistics for ONNX input:`);
-          console.log(`  Total frames: ${relevantLandmarks.length}`);
-          console.log(`  Valid frames (face detected): ${validFrames}`);
-          console.log(`  Placeholder frames (no face): ${placeholderFrames}`);          console.log(`  Valid frame percentage: ${((validFrames / relevantLandmarks.length) * 100).toFixed(1)}%`);
-          
-          // Log exactly what we send to ONNX
-          console.log(`🎯 VideoPlayer: EXACTLY what we send to ONNX:`, relevantLandmarks);
-          
-          const result = await predictEngagement(relevantLandmarks);
-          
-          if (!result) {
-            console.error('❌ VideoPlayer: ONNX prediction failed');
-            return;
-          }
-          
-          setVideoEngagementScore(result.score);
-          setVideoEngagementClass(result.name);
-          
-          console.log(`✅ VideoPlayer: Processed ${VIDEO_REQUIRED_FRAMES} frames with ONNX model. Result:`, result.score, result.name);
-            // Optional: Send to existing model result callback for integration with existing systems
-          if (result.score !== undefined) {
-            const formattedResult = {
-              engagement_score: result.score,
-              engagement_level: result.name,
-              processing_mode: 'local_onnx' // Use consistent processing mode for local ONNX
-            };
-            
-            // Call existing model result callback if needed
-            setLastModelResult(formattedResult);
-          }
-          
-        } catch (error) {
-          console.error('❌ VideoPlayer: Error processing landmarks with ONNX:', error);
-        }
-      }, VIDEO_SEND_INTERVAL);
-    }
+  const playerOptions = useMemo(() => ({
+    playerVars: {
+      autoplay: 1, controls: 1, start: Math.floor(startTime), origin: window.location.origin,
+    },
+  }), [startTime]);
 
-    return () => {
-      // Clean up interval when component unmounts or dependencies change
-      if (sendingIntervalRef.current) {
-        clearInterval(sendingIntervalRef.current);
-        sendingIntervalRef.current = null;
-      }
-    };
-  }, [onnxModelReady, noClientPause, VIDEO_REQUIRED_FRAMES, VIDEO_SEND_INTERVAL]);
+  const handleReady = ({ target }) => {
+    playerRef.current = target;
+    setPlayerProblem(null);
+    setPauseStatus('Ready');
+    target.playVideo();
+  };
 
-  const handleFaceMeshResults = useCallback((results) => {
-    // Update latest landmark for immediate gaze detection
-    updateLatestLandmark(results);
-    
-    // FPS calculation for debugging
-    videoFrameCountRef.current++;
-    const now = Date.now();
-    if (now - videoLastFpsLogTimeRef.current >= 5000) { // 5 seconds
-      const elapsedSeconds = (now - videoLastFpsLogTimeRef.current) / 1000;
-      const fps = videoFrameCountRef.current / elapsedSeconds;
-      console.log(`🎥 VideoPlayer Camera FPS: ${fps.toFixed(2)}`);
-      videoFrameCountRef.current = 0;
-      videoLastFpsLogTimeRef.current = now;
-    }
-    
-    // Skip processing if player reference is null (component unmounting or between videos)
-    if (!playerRef.current) {
-      console.warn('[DEBUGQ] Player reference is null, skipping FaceMesh results processing');
-      return;
-    }
-    
-    // Frame buffering at 10 FPS (matching EngagementMonitor logic)
-    if (results && results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
-      const landmarks = results.multiFaceLandmarks[0];
-      
-      // Throttle frame collection to 10 FPS (100ms intervals)
-      const currentTime = now;
-      if (currentTime - lastFrameTimeRef.current >= VIDEO_FRAME_INTERVAL) {
-        // Add landmarks to buffer
-        landmarkBufferRef.current.push(landmarks);
-        
-        // Keep only the most recent frames (100 frames = 10 seconds at 10 FPS)
-        if (landmarkBufferRef.current.length > VIDEO_REQUIRED_FRAMES) {
-          landmarkBufferRef.current.shift();
-        }
-        
-        lastFrameTimeRef.current = currentTime;
-        console.log(`📦 VideoPlayer buffer: ${landmarkBufferRef.current.length}/${VIDEO_REQUIRED_FRAMES} frames`);
-      }    } else {
-      // No landmarks detected - add -1 values to maintain frame timing
-      const currentTime = now;
-      if (currentTime - lastFrameTimeRef.current >= VIDEO_FRAME_INTERVAL) {
-        // Create a placeholder frame with -1 values (478 landmarks × 3 coordinates)
-        const placeholderLandmarks = Array(478).fill().map(() => ({ x: -1, y: -1, z: -1 }));
-        landmarkBufferRef.current.push(placeholderLandmarks);
-        
-        // Keep only the most recent frames
-        if (landmarkBufferRef.current.length > VIDEO_REQUIRED_FRAMES) {
-          landmarkBufferRef.current.shift();
-        }
-        
-        lastFrameTimeRef.current = currentTime;
-        console.log(`📦 VideoPlayer buffer (no face): ${landmarkBufferRef.current.length}/${VIDEO_REQUIRED_FRAMES} frames`);
-      }
-    }
-    
-    // Proceed with immediate gaze detection only if we're not in server mode and have landmarks
-    if (!noClientPause && 
-        results && 
-        results.multiFaceLandmarks && 
-        Array.isArray(results.multiFaceLandmarks) && 
-        results.multiFaceLandmarks.length > 0 && 
-        results.multiFaceLandmarks[0]) {
-      
-      try {
-        // Try to estimate gaze from the landmarks
-        const gaze = estimateGaze(results.multiFaceLandmarks[0]);
-        setCurrentGaze(gaze); // update current gaze state
-        // Display status with current gaze
-        setFaceMeshStatus(`Working (current gaze: ${gaze})`);
-        
-        // Always process the gaze detection - the engagement logic inside 
-        // handleVideoPlayback will check if there's an active question
-        //console.log('[DEBUGQ] Gaze detected:', gaze);
-        handleVideoPlayback(gaze);
-      } catch (error) {
-        // Log error but don't break the application flow
-        console.log('Gaze estimation error, will retry on next frame:', error.message);
-        // Still show status but don't set error state        setCurrentGaze('Looking center');
-        setFaceMeshStatus('Waiting for clearer face detection');
-        
-        // Return to looking center as fallback (with player validation)
-        if (playerRef.current) {
-          handleVideoPlayback('Looking center');
-        }
-      }
-    } else if (!noClientPause) {
-      // No landmarks but not an error - just waiting
-      setCurrentGaze('');
-      setFaceMeshStatus('Searching for face');
-    }
-  }, [mode, noClientPause, handleVideoPlayback, questionActiveRef]);
-
-  const handleFaceMeshStatus = useCallback((status) => {
-    setFaceMeshStatus(status);
-    if (status === 'FaceMesh Ready') {
-      setFaceMeshReady(true);
-      if (playerRef.current) {
-        setTimeout(() => {
-          handleVideoResume(
-            lectureInfo.videoId,
-            'basic',
-            sendIntervalSeconds,
-            () => playerRef.current?.getCurrentTime() || 0
-          );
-        }, 500);
-      }
-    }
-  }, [lectureInfo.videoId, sendIntervalSeconds]);
-
-  // Always run FaceMesh once loaded to maintain gaze detection across pauses
-  useFaceMesh(loaded, webcamRef, handleFaceMeshResults, handleFaceMeshStatus, handleFaceMeshErrorState);
-
-  useEffect(() => {
-    if (!playerRef.current || !faceMeshReady) return;
-    const initTimeout = setTimeout(() => {
-      if (playerRef.current && faceMeshReady && !isVideoPaused) {
-        handleVideoResume(
-          lectureInfo.videoId,
-          'basic',
-          sendIntervalSeconds,
-          () => playerRef.current?.getCurrentTime() || 0
-        );
-      }
-    }, 2000);
-    return () => clearTimeout(initTimeout);
-  }, [faceMeshReady, playerRef.current, sendIntervalSeconds, lectureInfo.videoId, isVideoPaused]);
-
-  const handleAnswer = (selectedKey) => {
-    console.log('[DEBUGQ] Answer selected:', selectedKey);
-    
-    if (selectedKey === 'continue') {
-      setCurrentQuestion(null);
-      playerRef.current.playVideo();
+  const handleStateChange = ({ data: state }) => {
+    if (state === PLAYING) {
+      wasInterrupted.current = false;
+      gazeMonitor.reset();
+      // Not already on pause: the last scores before it are still being sent then.
+      if (hasStopped.current) watchLog?.breakOff();
+      hasStopped.current = false;
       setIsPlaying(true);
       setPauseStatus('Playing');
-      setVideoPlaying(true);
-      
-      // Reset gaze timers to start fresh detection
-      immediateGaze.current = 'Looking center';
-      stableGaze.current = 'Looking center';
-      immediateGazeChangeTime.current = Date.now();
-      stableGazeChangeTime.current = Date.now();
-      
-      // Make sure to reset the system pause flag
-      systemPauseRef.current = false;
-      
-      // Reset the cooldown timer and make sure engagement detection is enabled
-      markQuestionAsked();
-      setEngagementDetectionEnabled(true);
-      // Reset gaze display and status to restart detection UI
-      setCurrentGaze('');
-      setFaceMeshStatus('Searching for face');
-      console.log('[DEBUGQ] Continue selected, resetting cooldown timer and gaze. Engagement detection enabled:', getEngagementDetectionEnabled());
-      return;
+    } else if (state === PAUSED || state === ENDED) {
+      sync();
+      setIsPlaying(false);
+      hasStopped.current = true;
+      if (state === ENDED) setPauseStatus('Finished');
+      else setPauseStatus(wasInterrupted.current ? 'Paused for a question' : 'Paused');
     }
+  };
 
-    if (selectedKey === 'dontknow') {
-      setStats(prev => ({
-        ...prev,
-        wrong: prev.wrong + 1
-      }));
-      setDecisionPending(false);
-      // Reset the cooldown timer even for "don't know"
-      markQuestionAsked();
-      console.log('[DEBUGQ] "Don\'t know" selected, resetting cooldown timer');
-      return;
-    }
+  const seekTo = (seconds) => {
+    const player = playerRef.current;
+    if (!player) return;
+    watchLog?.flush(player.getCurrentTime() || 0);
+    watchLog?.breakOff();
+    hasStopped.current = false;
+    player.seekTo(Math.max(0, seconds), true);
+    player.playVideo();
+  };
 
-    const correctKey = 'answer1';
-    const isCorrect = selectedKey === correctKey;
-    setStats(prev => ({
-      ...prev,
-      [isCorrect ? 'correct' : 'wrong']: prev[isCorrect ? 'correct' : 'wrong'] + 1
-    }));
-    setDecisionPending(isCorrect);
-    // Reset the cooldown timer
-    markQuestionAsked();
-    console.log('[DEBUGQ] Answer processed, correctness:', isCorrect);
+  const startOver = () => {
+    seekTo(0);
+    watchLog?.startNewSession();
+    setShowResumeNotice(false);
+  };
+
+  // --- answering -----------------------------------------------------------
+  const changeAnswered = (ids) => {
+    setAnsweredIds(ids);
+    saveAnsweredIds(videoId, ids);
+  };
+
+  const closeQuestion = () => {
+    setActiveQuestion(null);
+    setWasCorrect(null);
+    playerRef.current?.playVideo();
+  };
+
+  const handleAnswer = (isCorrect) => {
+    if (isCorrect) changeAnswered([...answeredIds, activeQuestion.id]);
+    setWasCorrect(isCorrect);
   };
 
   const handleDecision = (action) => {
-    console.log('[DEBUGQ] Decision action received:', action);
-    
-    if (action === 'rewind') {
-      const rewindTime = Math.max(0, currentQuestion.originalTime - 4); 
-      if (typeof rewindTime === 'number' && !isNaN(rewindTime)) {
-        console.log(`[DEBUGQ] Rewinding video to ${rewindTime}s`);
-        playerRef.current.seekTo(rewindTime, true);
-      }
-    }    if (decisionPending === true) {
-      setQuestions(prev => {
-        const updated = prev.filter(q => q.q_id !== currentQuestion.q_id);
-        return updated;
-      });
-      setAnsweredQIDs(prev => [...prev, currentQuestion.q_id]);
-      console.log('[DEBUGQ] Question marked as correctly answered');
-    }
-
-    // Reset question states
-    setCurrentQuestion(null);
-    setDecisionPending(null);
-    
-    // Reset system state
-    systemPauseRef.current = false;
-    
-    // Reset gaze timers to restart engagement detection
-    immediateGaze.current = 'Looking center';
-    stableGaze.current = 'Looking center';
-    immediateGazeChangeTime.current = Date.now();
-    stableGazeChangeTime.current = Date.now();
-    
-    // Reset cooldown timer and explicitly re-enable engagement detection
-    markQuestionAsked();
-    setEngagementDetectionEnabled(true);
-    // Reset gaze display and status to restart detection UI
-    setCurrentGaze('');
-    setFaceMeshStatus('Searching for face');
-    console.log('[DEBUGQ] Decision handled, resetting cooldown timer and gaze. Engagement detection enabled:', getEngagementDetectionEnabled());
-    
-    // Resume playback
-    playerRef.current.playVideo();
-    setIsPlaying(true);
-    setPauseStatus('Playing');
-    setVideoPlaying(true);
+    if (action === 'rewind') playerRef.current?.seekTo(Math.max(0, activeQuestion.startTime - 4), true);
+    closeQuestion();
   };
 
-  const onPlayerReady = (event) => {
-    playerRef.current = event.target;
-    console.log("Player ready, starting video");
-
-    // Get player dimensions if needed (might be fixed)
-    const iframe = playerRef.current.getIframe();
-    if (iframe) {
-      setPlayerHeight(iframe.offsetHeight);
-    }
-
-    if (initialPlaybackTime > 0) {
-      console.log(`🔄 Seeking video to ${initialPlaybackTime}s.`);
-      playerRef.current.seekTo(initialPlaybackTime, true);
-    }
-
-    playerRef.current.playVideo();
-    
-    setTimeout(() => {
-      handleVideoResume(
-        lectureInfo.videoId,
-        'basic',
-        sendIntervalSeconds,
-        () => playerRef.current?.getCurrentTime() || 0
-      );
-      setIsPlaying(true);
-      setPauseStatus('Playing');
-    }, 1000);
-
-    if (onVideoPlayerReady) onVideoPlayerReady();
+  // --- focus history -------------------------------------------------------
+  const [showChart, setShowChart] = useState(false);
+  const toggleChart = async () => {
+    // The chart comes from the server, so it has to know about the last seconds.
+    if (!showChart && isPlaying) await watchLog.flush(playerRef.current.getCurrentTime() || 0);
+    setShowChart(!showChart);
   };
-  
-  const onPlayerStateChange = (event) => {
-    const playerState = event.data;
-  
-    switch (playerState) {
-      case 1:
-        setIsPlaying(true);
-        setPauseStatus('Playing');
-        setUserPaused(false);
-        setIsVideoPaused(false);
-        setVideoPlaying(true);
-        handleVideoResume(
-          lectureInfo.videoId, 
-          'basic', 
-          sendIntervalSeconds,
-          () => playerRef.current?.getCurrentTime() || 0
-        );
-        break;
-      case 2:
-        if (systemPauseRef.current) {
-          setPauseStatus('Paused (Not Engaged)');
-        } else {
-          setPauseStatus('Paused Manually');
-          setUserPaused(true);
-        }        setIsPlaying(false);
-        setIsVideoPaused(true);
-        setVideoPlaying(false);
-        const pauseTime = playerRef.current?.getCurrentTime() || 0;
-        handleVideoPause(pauseTime);
-        break;
-      default:
-        break;
-    }
-  };
-  
-  const handleIntervalChange = (newValue) => {
-    setSendIntervalSeconds(Number(newValue));
-  };
-
-  const handleLanguageChange = (language) => {
-    serviceHandleLanguageChange(
-      language,
-      setSelectedLanguage,
-      hebrewQuestions,
-      englishQuestions,
-      questionsRef,
-      setQuestions
-    );
-  };  useEffect(() => {
-    setModelResultCallback((result) => {
-      setLastModelResult(result);
-      
-      // Extract engagement score from result (handle both old and new formats)
-      let engagementScore;
-      if (typeof result === 'object' && result.engagement_score !== undefined) {
-        engagementScore = result.engagement_score;
-      } else if (typeof result === 'number') {
-        engagementScore = result;
-      }
-      
-      // Debug: Print last 100 frames when SNP is detected in VideoPlayer
-      //if (typeof result === 'object' && (result.name === 'SNP' || result.index === 4)) {
-        console.log('🎬 VideoPlayer - SNP DETECTED - Printing last 100 frames for analysis:');
-        console.log(`📊 VideoPlayer total frames available: ${landmarkBufferRef.current.length}`);
-        
-        const framesToPrint = Math.min(100, landmarkBufferRef.current.length);
-        console.log(`🔍 VideoPlayer printing last ${framesToPrint} frames:`);
-        
-        for (let i = landmarkBufferRef.current.length - framesToPrint; i < landmarkBufferRef.current.length; i++) {
-          const frame = landmarkBufferRef.current[i];
-          const frameIndex = i + 1;
-          
-          // Check if frame has valid landmarks or -1 placeholders
-          const hasValidLandmarks = frame && frame.length > 0 && frame[0].x !== -1;
-          
-          if (hasValidLandmarks) {
-            // Sample first 3 landmarks for valid frames
-            const sampleLandmarks = frame.slice(0, 3).map(l => ({
-              x: l.x.toFixed(4),
-              y: l.y.toFixed(4),
-              z: l.z?.toFixed(4) || 'N/A'
-            }));
-            console.log(`📍 VideoPlayer Frame ${frameIndex}: VALID - Sample landmarks:`, sampleLandmarks);
-          } else {
-            // For -1 placeholder frames
-            console.log(`❌ VideoPlayer Frame ${frameIndex}: NO FACE DETECTED (placeholder frame)`);
-          }
-        
-        
-        // Print frame type statistics
-        const validFrames = landmarkBufferRef.current.filter(frame => 
-          frame && frame.length > 0 && frame[0].x !== -1
-        ).length;
-        const invalidFrames = landmarkBufferRef.current.length - validFrames;
-        
-        console.log(`📈 VideoPlayer SNP Frame Analysis Summary:`);
-        console.log(`   Valid face frames: ${validFrames}/${landmarkBufferRef.current.length}`);
-        console.log(`   No face frames: ${invalidFrames}/${landmarkBufferRef.current.length}`);
-        console.log(`   Valid frame percentage: ${((validFrames / landmarkBufferRef.current.length) * 100).toFixed(1)}%`);
-      }
-      
-      // Trigger low engagement if score is below threshold
-      if (noClientPause && engagementScore !== undefined && engagementScore < MODEL_THRESHOLD) {
-        handleLowEngagement();
-      }
-    });
-
-    return () => setModelResultCallback(null); // Ensure callback is removed on unmount or dependency change
-  }, [noClientPause, handleLowEngagement]);
-
-  useEffect(() => {
-    if (debugTriggerActive) {
-      handleLowEngagement();
-      setDebugTriggerActive(false);
-    }
-  }, [debugTriggerActive, handleLowEngagement]);
-
-  const handleResetAnsweredQuestions = () => {
-    serviceResetAnsweredQuestions(lectureInfo.videoId, setAnsweredQIDs);
-  };
-
-  const handlePlotResults = async () => {
-    servicePlotResults(
-      lectureInfo.videoId,
-      showResultsChart,
-      setShowResultsChart,
-      setResultsChartData,
-      lectureInfo.videoDuration
-    );
-  }
-
-  const handleAllPlotResults = async () => {
-    serviceAllPlotResults(
-      lectureInfo.videoId,
-      showAllResultsChart,
-      setAllShowResultsChart,
-      setAllResultsChartData,
-      lectureInfo.videoDuration
-    );
-  }
-
-  const handleToggleTimeline = () => {
-    setShowTimeline(prev => !prev);
-  };
-  // Add handler for seeking to timestamp when a question is clicked
-  const handleQuestionClick = useCallback((timestamp) => {
-    if (playerRef.current) {
-      const currentVideoTime = playerRef.current.getCurrentTime() || 0;
-      console.log(`🎯 Seeking to ${formatTime(timestamp)}`);
-      
-      // Trigger seek event
-      handleVideoSeek(currentVideoTime, timestamp);
-      
-      playerRef.current.seekTo(timestamp, true);
-      
-      // If video is paused, play it
-      if (!isPlaying) {
-        playerRef.current.playVideo();
-      }
-    }
-  }, [isPlaying]);
-
-  // Enhanced manual trigger handler for more reliable question triggering
-  const handleManualTrigger = useCallback(() => {
-    console.log('[DEBUGQ] Manual trigger button clicked');
-    
-    if (currentQuestion) {
-      console.log('[DEBUGQ] Cannot trigger new question while one is active');
-      return;
-    }
-    
-    // First make sure video playing state is correct
-    setVideoPlaying(true);
-    
-    // Call the startManualTrigger function from videoLogic.js
-    // This now sets forceQuestionTrigger to true
-    startManualTrigger();
-    
-    // For immediate trigger, directly call handleLowEngagement
-    console.log('[DEBUGQ] Directly calling handleLowEngagement from manual trigger');
-    
-    // Exit fullscreen if active
-    exitFullScreenIfActive();
-    
-    // Pause the video first if it's playing
-    if (isPlaying && playerRef.current) {
-      console.log('[DEBUGQ] Pausing video for manual question');
-      playerRef.current.pauseVideo();
-      setIsPlaying(false);
-      systemPauseRef.current = true;
-    }
-    
-    // Short timeout to ensure pause has taken effect
-    setTimeout(() => {
-      // This will trigger the question since forceQuestionTrigger is now true
-      handleLowEngagement();
-    }, 50);
-  }, [handleLowEngagement, exitFullScreenIfActive, currentQuestion, isPlaying]);
-
-  // Fetch video summary data
-  const fetchSummaryData = useCallback(async (videoId, language) => {
-    if (!videoId) return;
-    
-    try {
-      setIsSummaryLoading(true);
-      const data = await fetchVideoSummary(videoId, language);
-      setSummaryData(data);
-      console.log(`Loaded ${language} summary data for video ${videoId}`);
-    } catch (error) {
-      console.error(`Error fetching ${language} summary:`, error);
-    } finally {
-      setIsSummaryLoading(false);
-    }
-  }, []);
-
-  // Load summary data when video or language changes
-  useEffect(() => {
-    if (lectureInfo.videoId && timelineType === 'summary') {
-      fetchSummaryData(lectureInfo.videoId, selectedLanguage);
-    }
-  }, [lectureInfo.videoId, selectedLanguage, timelineType, fetchSummaryData]);
-
-  // Toggle between question and summary timeline
-  const toggleTimelineType = () => {
-    const newType = timelineType === 'question' ? 'summary' : 'question';
-    setTimelineType(newType);
-    
-    // If switching to summary and we don't have data yet, fetch it
-    if (newType === 'summary' && !summaryData && lectureInfo.videoId) {
-      fetchSummaryData(lectureInfo.videoId, selectedLanguage);
-    }
-  };  // Handle timeline item click to seek video
-  const handleTimelineItemClick = (seconds) => {
-    if (playerRef.current) {
-      const currentVideoTime = playerRef.current.getCurrentTime() || 0;
-      console.log(`🎯 Seeking to ${formatTime(seconds)}`);
-      
-      // Trigger seek event
-      handleVideoSeek(currentVideoTime, seconds);
-      
-      playerRef.current.seekTo(seconds, true);
-      
-      // If video is paused, play it
-      if (!isPlaying) {
-        playerRef.current.playVideo();
-      }
-    }
-  };
-  const renderStatus = () => ( // Keep the function signature for now, or update to directly use VideoPlayerStatus if preferred
-    <VideoPlayerStatus
-      mode={mode}
-      pauseStatus={pauseStatus}
-      noClientPause={noClientPause}
-      faceMeshStatus={faceMeshStatus}
-      currentGaze={currentGaze}
-      lastModelResult={lastModelResult}
-      sessionStatus={sessionStatus}
-      faceMeshError={faceMeshError}
-      showRetryButton={showRetryButton}
-      handleFaceMeshRetry={handleFaceMeshRetry}
-      bufferFrames={bufferFrames}
-      REQUIRED_FRAMES={REQUIRED_FRAMES}
-      requestsSent={requestsSent}
-      handleNoClientPauseToggle={handleNoClientPauseToggle}
-      sendIntervalSeconds={sendIntervalSeconds}
-      handleIntervalChange={handleIntervalChange}
-    />
-  );
-
-  const renderDebugTools = () => (
-    <VideoPlayerDebugTools
-      sensitivity={sensitivity}
-      setSensitivity={setSensitivity}
-      handleManualTrigger={handleManualTrigger}
-      handleResetAnsweredQuestions={handleResetAnsweredQuestions}
-      resetSessionAndGetNewTicket={resetSessionAndGetNewTicket} // Make sure this function is available in VideoPlayer scope or passed down
-      lectureVideoId={lectureInfo.videoId} // Pass lectureInfo.videoId
-      handlePlotResults={handlePlotResults}
-      showResultsChart={showResultsChart}
-      handleToggleTimeline={handleToggleTimeline}
-      showTimeline={showTimeline}
-      toggleTimelineType={toggleTimelineType}
-      timelineType={timelineType}
-      handleAllPlotResults={handleAllPlotResults}
-      showAllResultsChart={showAllResultsChart}
-    />
-  );
 
   return (
-    <div className="video-player-layout video-player-grid-layout"> {/* Main layout container */}
-
-      <div className="video-section"> {/* Wrapper for player and controls */}
-        <YouTube
-          videoId={lectureInfo.videoId}
-          opts={{
-            height: String(playerHeight),
-            width: '640',
-            playerVars: { autoplay: 1, controls: 1, origin: window.location.origin },
-          }}
-          onReady={onPlayerReady}
-          onStateChange={onPlayerStateChange}
-        />
-        {renderStatus()}
-        {mode === 'question' && renderDebugTools()}
-
-        {mode === 'question' && (
-          <div className="language-options" style={{ margin: '20px 0', direction: 'ltr' }}>
-            <button 
-              className={`lang-btn ${selectedLanguage === 'Hebrew' ? 'active' : ''} ${hebrewQuestions.length === 0 ? 'disabled' : ''}`}
-              onClick={() => handleLanguageChange('Hebrew')}
-              disabled={hebrewQuestions.length === 0 && !hebrewStatus?.includes('Building')}
-            >
-              Hebrew {hebrewStatus ? (
-                hebrewStatus.includes('Building') ? '⌛' : 
-                hebrewStatus.includes('No') ? '❌' : '⏳'
-              ) : (
-                hebrewQuestions.length > 0 ? '✓' : '❌'
-              )}
-              {hebrewStatus && hebrewStatus.includes('Building') && 
-                <span className="status-counter">#{retryCount.hebrew}</span>}
-            </button>
-            <button 
-              className={`lang-btn ${selectedLanguage === 'English' ? 'active' : ''} ${englishQuestions.length === 0 ? 'disabled' : ''}`}
-              onClick={() => handleLanguageChange('English')}
-              disabled={englishQuestions.length === 0 && !englishStatus?.includes('Building')}
-            >
-              English {englishStatus ? (
-                englishStatus.includes('Building') ? '⌛' : 
-                englishStatus.includes('No') ? '❌' : '⏳'
-              ) : (
-                englishQuestions.length > 0 ? '✓' : '❌'
-              )}
-              {englishStatus && englishStatus.includes('Building') && 
-                <span className="status-counter">#{retryCount.english}</span>}
-            </button>
-          </div>
-        )}
-
-
-        {showResultsChart && (
-          <div
-            className="results-plot-chart"
-          >
-            <h3>Focus Results Over Time</h3>
-            <Bar
-              data={resultsChartData}
-              options={{
-                maintainAspectRatio: false,
-                scales: {
-                  x: {title: { display: true, text: 'Video Time' },},
-                  y: { title: { display: true, text: 'Concentration' }, min: 0 },
-                },
-                plugins: { legend: { display: true } },
-              }}
-            />
-          </div>
-        )}
-
-        {showAllResultsChart && (
-          <div
-            className="results-plot-chart"
-          >
-            <h3>Focus Results All Watchers</h3>
-            <Bar
-              data={resultsAllChartData}
-              options={{
-                maintainAspectRatio: false,
-                scales: {
-                  x: { title: { display: true, text: 'Video Time' }, },
-                  y: { title: { display: true, text: 'Concentration' }, min: 0 },
-                },
-                plugins: { legend: { display: true } },
-              }}
-            />
-          </div>
-        )}
-        
-        {mode === 'question' && (hebrewStatus || englishStatus) && (
-          <div className="question-generation-status" style={{ margin: '10px 0 20px', textAlign: 'center' }}>
-            {selectedLanguage === 'Hebrew' && hebrewStatus && (
-              <div className="status-message">
-                {hebrewStatus.includes('No') ? (
-                  <span className="error-icon">⚠️</span>
-                ) : (
-                  <span className="spinner small"></span>
-                )}
-                {hebrewStatus}
-              </div>
-            )}
-            {selectedLanguage === 'English' && englishStatus && (
-              <div className="status-message">
-                {englishStatus.includes('No') ? (
-                  <span className="error-icon">⚠️</span>
-                ) : (
-                  <span className="spinner small"></span>
-                )}
-                {englishStatus}
-              </div>
-            )}
-          </div>
-        )}
-      </div> {/* End of video-section */}
-
-      {mode === 'question' && showTimeline && (
-        <div className="timeline-section"> {/* Wrapper for the timeline */}
-          <div className="timeline-controls">
-            <button 
-              className="timeline-toggle-button" 
-              onClick={toggleTimelineType}
-              title={`Switch to ${timelineType === 'question' ? 'summary' : 'question'} timeline`}
-            >
-              {timelineType === 'question' ? 'Switch to Summary' : 'Switch to Questions'}
-            </button>
-          </div>
-            {timelineType === 'question' ? (
-            <QuestionTimeline
-              questions={questions}
-              currentTime={currentTime}
-              language={selectedLanguage}
-              playerHeight={playerHeight}
-              onQuestionClick={handleQuestionClick}
-            />
-          ) : (
-            isSummaryLoading ? (
-              <div className="timeline-loading">
-                <span className="spinner"></span>
-                <p>Loading summary data...</p>
-              </div>
-            ) : (              <SummaryTimeline
-                summaryData={summaryData}
-                currentTime={currentTime}
-                language={selectedLanguage}
-                playerHeight={playerHeight}
-                onTimeClick={handleTimelineItemClick}
-                isLoading={isSummaryLoading}
-              />
-            )
-          )}
+    <div className={`player ${showTimeline ? 'with-timeline' : ''}`}>
+      <div className="player-video">
+        <div className="video-frame">
+          <YouTube
+            videoId={videoId}
+            opts={playerOptions}
+            onReady={handleReady}
+            onStateChange={handleStateChange}
+            onError={({ data }) => setPlayerProblem(PLAYER_ERRORS[data] || 'YouTube could not play this video.')}
+          />
         </div>
+
+        {playerProblem && (
+          <p className="notice problem" role="alert">
+            {playerProblem}
+            <a href={`https://www.youtube.com/watch?v=${videoId}`} target="_blank" rel="noreferrer">
+              Open on YouTube
+            </a>
+          </p>
+        )}
+        {showResumeNotice && !playerProblem && (
+          <p className="notice">
+            Resumed from {formatClock(startTime)}
+            <button type="button" onClick={startOver}>Start over</button>
+          </p>
+        )}
+        {settings.attention !== 'off' && engagement.camera.state === 'error' && (
+          <p className="notice problem">
+            Attention tracking is off: {engagement.camera.message}.
+            <button type="button" onClick={engagement.retry}>Try again</button>
+          </p>
+        )}
+      </div>
+
+      {showTimeline && (
+        <aside className="timeline" aria-label="Questions and summary">
+          <div className="timeline-header">
+            <Segmented label="Show" options={TIMELINES} value={timelineType} onChange={setTimelineType} />
+            <LanguagePicker value={language} onChange={setLanguage} />
+          </div>
+          <ContentStatus
+            content={timelineType === 'question' ? questions : summary}
+            noun={timelineType === 'question' ? 'quiz' : 'summary'}
+          />
+          {timelineType === 'question' && questions.content && (
+            <QuestionTimeline
+              questions={questions.content}
+              answeredIds={answeredIds}
+              currentTime={currentTime}
+              language={language}
+              onSeek={seekTo}
+            />
+          )}
+          {timelineType === 'summary' && summary.content && (
+            <SummaryTimeline
+              summary={summary.content}
+              currentTime={currentTime}
+              language={language}
+              onSeek={seekTo}
+            />
+          )}
+        </aside>
       )}
 
-      <video 
-        ref={webcamRef}
-        style={{ display: 'none' }}
-        playsInline
-        muted
-        autoPlay
-      />
-      {currentQuestion && (
-        <QuestionModal 
-          question={currentQuestion} 
-          onAnswer={handleAnswer} 
-          language={selectedLanguage}
-        />
+      <div className="player-controls">
+        <AttentionControls
+          pauseStatus={pauseStatus}
+          settings={settings}
+          onSettingsChange={changeSettings}
+          gaze={gaze}
+          engagement={engagement}
+        >
+          <button
+            type="button"
+            className="button small"
+            onClick={() => changeAnswered([])}
+            disabled={!answeredIds.length}
+          >
+            Reset answered questions ({answeredIds.length})
+          </button>
+          {watchLog && (
+            <button type="button" className="button small" onClick={() => { watchLog.startNewSession(); toast.success('A new session has started.'); }} title="Focus scores from now on are kept apart from the ones before">
+              Start a new session
+            </button>
+          )}
+        </AttentionControls>
+
+        <div className="button-row">
+          <button type="button" className="button" onClick={askQuestion}>Ask me a question now</button>
+          {watchLog && (
+            <button type="button" className="button" onClick={toggleChart} aria-expanded={showChart}>
+              {showChart ? 'Hide focus chart' : 'Focus chart'}
+            </button>
+          )}
+          <button type="button" className="button quiet" onClick={() => setShowTimeline(!showTimeline)}>
+            {showTimeline ? 'Hide timeline' : 'Show timeline'}
+          </button>
+        </div>
+
+        {showChart && (
+          <Suspense fallback={<Spinner message="Loading the chart" />}>
+            <FocusHistory videoId={videoId} durationSeconds={parseTimestamp(video.length)} />
+          </Suspense>
+        )}
+      </div>
+
+      <video ref={webcamRef} style={{ display: 'none' }} playsInline muted />
+
+      {activeQuestion && wasCorrect === null && (
+        <QuestionModal question={activeQuestion} onAnswer={handleAnswer} onContinue={closeQuestion} />
       )}
-      {decisionPending !== null && (
-        <DecisionModal 
-          isCorrect={decisionPending} 
+      {activeQuestion && wasCorrect !== null && (
+        <DecisionModal
+          isCorrect={wasCorrect}
           onDecision={handleDecision}
-          language={selectedLanguage}
+          language={activeQuestion.language}
         />
       )}
-      <EyeDebugger enabled={false} />
     </div>
   );
 }

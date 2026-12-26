@@ -1,85 +1,34 @@
-import React, { useState, useEffect } from 'react';
-import { fetchGroupByName, togglePlaylistInFavorites } from '../services/groupService';
-import { subscribeFavorites } from '../services/favoritesCache';
-import '../styles/FavoritesStar.css';
+import { useState } from 'react';
+import { Star } from 'lucide-react';
+import { toast } from 'react-toastify';
+import useServerData from '../hooks/useServerData';
+import useSession from '../hooks/useSession';
+import {
+  FAVORITES, addItemToGroup, fetchFavoriteIds, removeItemFromGroup,
+} from '../services/groupService';
 
-const FavoritesStar = ({ playlist, size = 'medium', onToggle = null }) => {
-  // Local state for favorite status
-  const [isFavorite, setIsFavorite] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
-  // Check if this playlist is in favorites when component mounts
-  useEffect(() => {
-    const checkFavoriteStatus = async () => {
-      // Validate playlist data
-      if (!playlist || !playlist.playlist_id) {
-        console.error("Invalid playlist data provided to FavoritesStar:", playlist);
-        setIsLoading(false);
-        return;
-      }
-      
-      try {
-        setIsLoading(true);
-        const response = await fetchGroupByName('favorites');
-        if (response.status === 'success') {
-          const isInFavorites = response.group.playlists.some(
-            p => p.playlist_id === playlist.playlist_id
-          );
-          setIsFavorite(isInFavorites);
-        }
-      } catch (error) {
-        console.error('Error checking favorite status:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    
-    // Initial check
-    checkFavoriteStatus();
-    
-    // Subscribe to favorites changes
-    const unsubscribe = subscribeFavorites(() => {
-      checkFavoriteStatus();
-    });
-    
-    // Cleanup subscription
-    return () => unsubscribe();
-  }, [playlist.playlist_id]);
-  
-  const handleToggleFavorite = async (e) => {
-    e.stopPropagation(); // Prevent triggering parent click events (like playlist selection)
-    
-    if (isLoading || !playlist || !playlist.playlist_id) return;
-    
-    // Optimistic UI update
-    setIsFavorite(!isFavorite);
-    
+const FavoritesStar = ({ playlistId }) => {
+  const { isGuest } = useSession();
+  const { data: ids } = useServerData(fetchFavoriteIds, 'groups');
+  const [isSaving, setIsSaving] = useState(false);
+  if (isGuest || !ids) return null;
+
+  const isFavorite = ids.includes(playlistId);
+  const handleToggle = async () => {
+    setIsSaving(true);
     try {
-      // Update backend
-      const result = await togglePlaylistInFavorites(playlist);
-      
-      // If callback provided, notify parent component of the change
-      if (onToggle) {
-        onToggle(result.action === 'added', playlist.playlist_id);
-      }
+      await (isFavorite ? removeItemFromGroup : addItemToGroup)(FAVORITES, 'playlist', playlistId);
     } catch (error) {
-      // Revert UI state if operation failed
-      console.error('Failed to toggle favorite status:', error);
-      setIsFavorite(isFavorite);
-      
-      // Could add a toast notification here to inform the user
+      toast.error(error.message);
     }
+    setIsSaving(false);
   };
-  
-  const sizeClass = `star-${size}`;
-  
+
+  const label = isFavorite ? 'Remove from favorites' : 'Add to favorites';
   return (
-    <div 
-      className={`favorite-star ${sizeClass} ${isFavorite ? 'favorite' : ''} ${isLoading ? 'loading' : ''}`}
-      onClick={handleToggleFavorite}
-      title={isFavorite ? "Remove from favorites" : "Add to favorites"}
-    >
-      ★
-    </div>
+    <button type="button" className="icon-button" onClick={handleToggle} disabled={isSaving} title={label} aria-label={label} aria-pressed={isFavorite}>
+      <Star aria-hidden />
+    </button>
   );
 };
 

@@ -3,19 +3,22 @@
 # 2. Runtime stage serves static assets via nginx with proper caching and path base
 
 ########## 1. BUILD STAGE ##########
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 
 # Set working directory
 WORKDIR /app
 
 # Install dependencies first (leverage Docker layer cache)
-COPY package.json package-lock.json* pnpm-lock.yaml* yarn.lock* ./
+COPY package.json package-lock.json ./
 
-# If using npm (default here)
-RUN npm install
+# Exactly the versions in package-lock.json
+RUN npm ci
 
 # Copy the rest of the source
 COPY . .
+
+# Another server: --build-arg VITE_API_URL=https://example.org/api
+ARG VITE_API_URL
 
 # Build the production bundle
 RUN npm run build

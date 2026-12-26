@@ -1,0 +1,48 @@
+/* Every color in the app is one of these. Light and dark are picked separately. */
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #f4f5f7; /* quiet fills */
+  --control: #edeff2; /* ordinary buttons */
+  --control-hover: #e1e4e9;
+  --raised: #ffffff; /* the chosen segment */
+  --border: #e2e5e9;
+  --border-strong: #8b929c; /* outlines of fields */
+  --ink: #14171c;
+  --muted: #5b626d;
+  --accent: #1463d6;
+  --accent-hover: #0f51b2;
+  --on-accent: #ffffff;
+  --accent-soft: #e8f0fd;
+  --good: #1a7a35;
+  --good-soft: #e7f5eb;
+  --bad: #c42b2b;
+  --bad-soft: #fdeeee;
+  --shadow: 0 12px 40px rgb(20 23 28 / 18%);
+
+  --font: 'Rubik Variable', system-ui, sans-serif;
+  --radius: 8px;
+  --radius-large: 12px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121315;
+  --surface: #1c1e21;
+  --control: #26292d;
+  --control-hover: #33373c;
+  --raised: #33373c;
+  --border: #2d3035;
+  --border-strong: #767d87;
+  --ink: #ecedef;
+  --muted: #a3a8b0;
+  --accent: #6cabff;
+  --accent-hover: #8fc0ff;
+  --on-accent: #0b1729;
+  --accent-soft: #1a2a42;
+  --good: #62cb80;
+  --good-soft: #16291c;
+  --bad: #ff8f86;
+  --bad-soft: #341c1c;
+  --shadow: 0 12px 40px rgb(0 0 0 / 60%);
+}

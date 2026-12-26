@@ -1,284 +1,148 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import YouTube from 'react-youtube';
-import Navbar from './Navbar';
-import '../styles/AddVideo.css';
-import { uploadVideo, getPlaylists, extractVideoId } from '../services/addVideo';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
-import { useDispatch, useSelector } from 'react-redux';
-import { initializeDashboardData } from '../services/dashboardService';
-import { setDashboardData } from '../redux/dashboardSlice';
+import useServerData from '../hooks/useServerData';
+import { formatTimestamp, shortLength } from '../lib/content';
+import { extractVideoId } from '../lib/youtube';
+import { addVideo, listMyPlaylists } from '../services/libraryService';
+import { Page, PageHeader } from './Page';
+
+const EMPTY = { link: '', title: '', length: '', subject: '', uploadBy: '', description: '' };
 
 const AddVideo = () => {
-  const dispatch = useDispatch();
-  const [videoId, setVideoId] = useState('');
-  const [subject, setSubject] = useState('');
-  const [description, setDescription] = useState('');
-  const [uploadby, setUploadby] = useState('');
-  const [allPlaylists, setAllPlaylists] = useState([]);
-  const [selectedPlaylists, setSelectedPlaylists] = useState([]);
-  const [duration, setDuration] = useState('');
-  const [videoTitle, setVideoTitle] = useState('');
-  const [extractedId, setExtractedId] = useState('');
-  const [playlistSearchTerm, setPlaylistSearchTerm] = useState('');
-  const { currentUser } = useSelector((state) => state.user);
-  
-  // New states for loading and status message
-  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const [form, setForm] = useState(EMPTY);
+  const [selected, setSelected] = useState(() => {
+    const preset = Number(searchParams.get('playlist'));
+    return preset ? [preset] : [];
+  });
+  const [search, setSearch] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const { data: playlists, error: playlistsError } = useServerData(listMyPlaylists, 'library');
 
-  useEffect(() => {
-    // Fetch existing playlists using getPlaylists service
-    getPlaylists()
-      .then(response => {
-        if (response.status === "success") {
-          setAllPlaylists(response.playlists);
-        }
-      })
-      .catch(err => console.error(err));
-  }, []);
+  const videoId = extractVideoId(form.link);
+  const change = (field) => (e) => setForm({ ...form, [field]: e.target.value });
 
-  const handleVideoInput = (e) => {
-    const input = e.target.value;
-    setVideoId(input);
-    const extracted = extractVideoId(input);
-    setExtractedId(extracted);
+  // Details belong to one video, so a different link starts over.
+  const changeLink = (e) => {
+    const link = e.target.value;
+    setForm((previous) => (extractVideoId(link) === extractVideoId(previous.link)
+      ? { ...previous, link }
+      : { ...previous, link, title: '', length: '', uploadBy: '' }));
   };
 
-  const handleReady = (event) => {
-    // Get video duration
-    // console.log(event)
-    const durationInSeconds = event.target.getDuration();
-    const hours = Math.floor(durationInSeconds / 3600);
-    const minutes = Math.floor((durationInSeconds % 3600) / 60);
-    const seconds = Math.floor(durationInSeconds % 60);
-    const formattedDuration = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-    setDuration(formattedDuration);
-
-    // Get video data
-    const videoData = event.target.getVideoData();
-    setVideoTitle(videoData.title);
-    
-    // Get channel title (uploader)
-    setUploadby(videoData.author);
-    console.log(videoData);
-    
-
-    // Get video description
-    const player = event.target;
-    player.getIframe().contentWindow.postMessage(JSON.stringify({
-      'event': 'command',
-      'func': 'getVideoData',
-      'args': []
-    }), '*');
-
-    // Add event listener to receive description
-    const handleMessage = (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (data.info && data.info.description) {
-          setDescription(data.info.description);
-          window.removeEventListener('message', handleMessage);
-        }
-      } catch (error) {
-        // Ignore parsing errors from other messages
-      }
-    };
-
-    window.addEventListener('message', handleMessage);
+  const readDetails = ({ target }) => {
+    const { title, author } = target.getVideoData();
+    const seconds = target.getDuration();
+    setForm((previous) => ({
+      ...previous,
+      title: previous.title || title || '',
+      uploadBy: previous.uploadBy || author || '',
+      length: seconds ? formatTimestamp(seconds) : previous.length,
+    }));
   };
 
-  const handleAddVideo = async (e) => {
+  const togglePlaylist = (id) => setSelected((ids) =>
+    (ids.includes(id) ? ids.filter((other) => other !== id) : [...ids, id]));
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    setLoading(true);
-    const payload = {
-      video_id: extractVideoId(videoId),  // Ensure only the video id is sent
-      video_name: videoTitle,
-      subject: subject,
-      playlists: selectedPlaylists.length > 0 ? selectedPlaylists : ['generic'], // Fallback to generic if none selected
-      description: description,
-      length: duration,
-      uploadby: uploadby
-    };
-
+    if (!videoId) {
+      toast.error('That is not a valid YouTube link or video ID.');
+      return;
+    }
+    setIsSaving(true);
     try {
-      await uploadVideo(payload);
-      clearFields();
-      
-      const refreshedData = await initializeDashboardData(currentUser);
-      dispatch(setDashboardData(refreshedData));
-
-      toast.success('Video added successfully!');
+      const names = (playlists || []).filter((p) => selected.includes(p.playlist_id)).map((p) => p.playlist_name);
+      await addVideo({
+        video_id: videoId,
+        video_name: form.title.trim(),
+        subject: form.subject.trim(),
+        description: form.description.trim(),
+        length: form.length,
+        uploadby: form.uploadBy.trim(),
+      }, names);
+      toast.success(`Video added to ${names.join(', ') || 'My videos'}. Its quiz and summary are being made.`);
+      navigate(selected.length === 1 ? `/playlist/${selected[0]}` : '/dashboard');
     } catch (error) {
-      console.error(error);
-      toast.error('Failed to add video. Please try again.');
-    } finally {
-      setLoading(false);
+      toast.error(error.message);
+      setIsSaving(false);
     }
   };
 
-  // Clear fields after successful upload
-  const clearFields = () => {
-    setVideoId('');
-    setExtractedId('');
-    setVideoTitle('');
-    setSubject('');
-    setDescription('');
-    setUploadby('');
-    setSelectedPlaylists([]);
-    setDuration('');
-  };
-
-  const handlePlaylistSelect = (e) => {
-    const playlistName = e.target.value;
-    if (e.target.checked) {
-      setSelectedPlaylists(prev => [...prev, playlistName]);
-    } else {
-      setSelectedPlaylists(prev => prev.filter(name => name !== playlistName));
-    }
-  };
+  const matches = (playlists || []).filter((p) =>
+    p.playlist_name.toLowerCase().includes(search.toLowerCase()));
 
   return (
-    <div className="dashboard-container">
-      <Navbar />
-      <div className="dashboard-content">
-        <div className="form-card">
-          <h2 className="main-title">Add a New Video</h2>
-          
-          <form onSubmit={handleAddVideo} className="add-video-form">
-            <div className="form-container">
-              {/* Left side - Video details */}
-              <div className="form-section">
-                <label htmlFor="videoId" className="form-label">Video ID</label>
-                <input
-                  type="text"
-                  id="videoId"
-                  className="form-input"
-                  value={videoId}
-                  onChange={handleVideoInput}
-                  placeholder="Enter YouTube video ID or URL"
-                  required
-                />
-                
-                {videoId && (
-                  <div className="extracted-id">
-                    {extractedId ? (
-                      <span className="valid-id">Valid Video ID: {extractedId}</span>
-                    ) : (
-                      <span className="invalid-id">Invalid YouTube video ID/URL</span>
-                    )}
-                  </div>
-                )}
-
-                {extractedId && (
-                  <div className="video-preview">
-                    <YouTube 
-                      videoId={extractedId} 
-                      opts={{
-                        width: '100%',
-                        height: '300',
-                        playerVars: {
-                          controls: 1,
-                        },
-                      }}
-                      onReady={handleReady}
-                    />
-                    {duration && (
-                      <div>
-                        <div className="video-duration">Duration: {duration}</div>
-                        <div className="video-title">Title: {videoTitle}</div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="form-grid">
-                  <div>
-                    <label htmlFor="subject" className="form-label">Subject</label>
-                    <input 
-                      type="text" 
-                      id="subject" 
-                      className="form-input" 
-                      value={subject} 
-                      onChange={(e) => setSubject(e.target.value)}
-                      placeholder="e.g., Mathematics" 
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="uploadby" className="form-label">Upload-by</label>
-                    <input
-                      type="text"
-                      id="uploadby"
-                      className="form-input"
-                      value={uploadby}
-                      onChange={(e) => setUploadby(e.target.value)}
-                      placeholder="e.g., Prof. Smith"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <label htmlFor="description" className="form-label">Video Description</label>
-                <textarea
-                  id="description"
-                  className="form-input"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Enter video description..."
-                  rows="4"
-                  required
-                />
-              </div>
-              
-              {/* Right side - Playlist selection */}
-              <div className="form-section">
-                <label htmlFor="playlists" className="form-label">Add to Playlists</label>
-                <input
-                  type="text"
-                  className="form-input playlist-search"
-                  placeholder="Search playlists..."
-                  value={playlistSearchTerm}
-                  onChange={(e) => setPlaylistSearchTerm(e.target.value)}
-                />
-                <div className="playlist-checkbox-container">
-                  {allPlaylists
-                    .filter(playlist =>
-                      playlist.playlist_name.toLowerCase() !== 'generic' &&
-                      playlist.playlist_name.toLowerCase().includes(playlistSearchTerm.toLowerCase())
-                    )
-                    .map((playlist) => (
-                      <label key={playlist.playlist_id} className="playlist-checkbox-label">
-                        <input
-                          type="checkbox"
-                          value={playlist.playlist_name}
-                          checked={selectedPlaylists.includes(playlist.playlist_name)}
-                          onChange={handlePlaylistSelect}
-                          className="playlist-checkbox"
-                        />
-                        {playlist.playlist_name}
-                      </label>
-                    ))
-                  }
-                  {allPlaylists.filter(p =>
-                    p.playlist_name.toLowerCase() !== 'generic' &&
-                    p.playlist_name.toLowerCase().includes(playlistSearchTerm.toLowerCase())
-                  ).length === 0 && playlistSearchTerm && (
-                    <div className="no-playlists-found">No playlists match your search</div>
-                  )}
-                </div>
-              </div>
-            </div>
-            
-            {/* Centered submit button */}
-            <div className="submit-container">
-              <button type="submit" className="submit-btn">
-                {loading ? 'Uploading...' : 'Add Video'}
-              </button>
-            </div>
-          </form>
+    <Page narrow>
+      <PageHeader title="Add a video" back={{ to: '/dashboard', label: 'Dashboard' }} />
+      <form onSubmit={handleSubmit} className="form">
+        <div className="field">
+          <label htmlFor="videoId">YouTube link or video ID</label>
+          <input type="text" id="videoId" className="input" value={form.link} onChange={changeLink} placeholder="https://www.youtube.com/watch?v=..." autoComplete="off" required />
+          {form.link && !videoId && <p className="muted error-text">This is not a YouTube link or video ID.</p>}
         </div>
-      </div>
-    </div>
+        {videoId && (
+          <div className="field">
+            <div className="video-frame">
+              <YouTube
+                videoId={videoId}
+                opts={{ playerVars: { controls: 1 } }}
+                onReady={readDetails}
+                onStateChange={readDetails}
+                onError={() => toast.error('YouTube cannot play this video here. It may be private or not embeddable.')}
+              />
+            </div>
+            {form.length && <p className="muted">Length {shortLength(form.length)}</p>}
+          </div>
+        )}
+
+        <div className="field">
+          <label htmlFor="title">Title</label>
+          <input type="text" id="title" className="input" value={form.title} onChange={change('title')} placeholder="Filled in from YouTube" required />
+        </div>
+        <div className="field-pair">
+          <div className="field">
+            <label htmlFor="subject">Subject</label>
+            <input type="text" id="subject" className="input" value={form.subject} onChange={change('subject')} placeholder="For example, Mathematics" required />
+          </div>
+          <div className="field">
+            <label htmlFor="uploadby">Channel or lecturer (optional)</label>
+            <input type="text" id="uploadby" className="input" value={form.uploadBy} onChange={change('uploadBy')} />
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="description">Description (optional)</label>
+          <textarea id="description" className="input" value={form.description} onChange={change('description')} rows="3" />
+        </div>
+
+        <fieldset className="field">
+          <legend>Playlists</legend>
+          {playlistsError && <p className="notice problem">Your playlists could not be loaded. {playlistsError.message}</p>}
+          <p className="muted">
+            {playlists?.length === 0
+              ? 'You have no playlists yet. The video will be in My videos.'
+              : 'Without a playlist, the video goes to My videos.'}
+          </p>
+          {playlists?.length > 8 && (
+            <input type="search" className="input" aria-label="Search your playlists" placeholder="Search your playlists" value={search} onChange={(e) => setSearch(e.target.value)} />
+          )}
+          <div className="playlist-choices">
+            {matches.map((playlist) => (
+              <label key={playlist.playlist_id} className="checkbox">
+                <input type="checkbox" checked={selected.includes(playlist.playlist_id)} onChange={() => togglePlaylist(playlist.playlist_id)} />
+                {playlist.playlist_name}
+              </label>
+            ))}
+            {search && matches.length === 0 && <p className="muted">No playlists match your search.</p>}
+          </div>
+        </fieldset>
+
+        <div><button type="submit" className="button primary" disabled={isSaving}>Add video</button></div>
+      </form>
+    </Page>
   );
 };
 

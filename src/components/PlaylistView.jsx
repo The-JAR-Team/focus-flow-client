@@ -1,443 +1,156 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { useSelector, useDispatch } from 'react-redux';
-import Navbar from './Navbar';
-import { getSubscriberCount } from '../services/subscriptionService';
-import SubscribeModal from './SubscribeModal';
-import UnsubscribeModal from './UnsubscribeModal';
-import { removeVideoFromPlaylist, updatePlaylistName, updatePlaylistPermission } from '../services/playlistService';
-import { removeVideo, updatePlaylistData } from '../redux/dashboardSlice';
-import { setSelectedPlaylist, clearPlaylist, removeVideoFromSelectedPlaylist, editSelectedPlaylistName, editSelectedPlaylistPermission } from '../redux/playlistSlice';
+import { useCallback, useState } from 'react';
+import {
+  FileText, Pencil, Plus, Trash2, Users,
+} from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
-import '../styles/PlaylistView.css';
+import { PERMISSIONS, permissionLabel } from '../config/permissions';
+import useServerData from '../hooks/useServerData';
+import useSession from '../hooks/useSession';
+import { countOf } from '../lib/content';
+import { GENERIC } from '../lib/library';
+import {
+  deletePlaylist, getPlaylistById, removeVideoFromPlaylist, updatePlaylist,
+} from '../services/libraryService';
+import { ContentLinks, VideoCard } from './Cards';
+import FavoritesStar from './FavoritesStar';
+import {
+  ErrorPage, LoadingPage, Page, PageHeader,
+} from './Page';
+import Segmented from './Segmented';
+import ShareModal from './ShareModal';
+
+const BACK = { to: '/dashboard', label: 'Dashboard' };
+
+/** Resolves to whether it worked; failures are shown to the user. */
+const attempt = async (action, success) => {
+  try {
+    await action();
+    toast.success(success);
+    return true;
+  } catch (failure) {
+    toast.error(failure.message);
+    return false;
+  }
+};
+
+function EditPlaylistForm({ playlist, onClose }) {
+  const [name, setName] = useState(playlist.playlist_name);
+  const [permission, setPermission] = useState(playlist.playlist_permission);
+  const isUnchanged = name === playlist.playlist_name && permission === playlist.playlist_permission;
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (await attempt(() => updatePlaylist(playlist, { name, permission }), 'Playlist updated.')) onClose();
+  };
+
+  return (
+    <form className="form edit-playlist" onSubmit={handleSubmit}>
+      <div className="field">
+        <label htmlFor="playlist-name">Name</label>
+        <input id="playlist-name" type="text" className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={255} autoFocus required />
+      </div>
+      <div className="field">
+        <span className="field-label">Who can see it</span>
+        <Segmented label="Who can see it" options={PERMISSIONS} value={permission} onChange={setPermission} />
+      </div>
+      <div className="button-row">
+        <button type="submit" className="button primary" disabled={isUnchanged || !name.trim()}>Save</button>
+        <button type="button" className="button quiet" onClick={onClose}>Cancel</button>
+      </div>
+    </form>
+  );
+}
 
 function PlaylistView() {
   const navigate = useNavigate();
-  const dispatch = useDispatch();
   const { playlistId } = useParams();
-  
-  // All state hooks at the top level
-  //const [mode, setMode] = useState(() => localStorage.getItem('mode') || 'question');
-  const [mode, setMode] = useState('question');
-  const [subscriberCount, setSubscriberCount] = useState(null);
-  const [showSubscribeModal, setShowSubscribeModal] = useState(false);
-  const [showUnsubscribeModal, setShowUnsubscribeModal] = useState(false);
-  const [playlistData, setPlaylistData] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isEditingName, setIsEditingName] = useState(false);
-  const [isEditingPermission, setIsEditingPermission] = useState(false);
-  const [editedName, setEditedName] = useState('');
-  const [editedPermission, setEditedPermission] = useState('private');
-  
-  // Redux selectors
-  const { currentUser } = useSelector((state) => state.user);
-  const { playlist } = useSelector(state => state.playlist);
-  const { myPlaylists, otherPlaylists } = useSelector((state) => state.dashboard);
-  
-  // Compute derived state
-  const isOwner = playlistData?.playlist_owner_id === currentUser?.user_id;
-  
-  // Save the mode to localStorage
-  useEffect(() => {
-    localStorage.setItem('mode', mode);
-  }, [mode]);
+  const { user, isGuest } = useSession();
+  const [isEditing, setIsEditing] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
 
-  // Update edited fields when playlistData changes
-  useEffect(() => {
-    if (playlistData) {
-      setEditedName(playlistData.playlist_name);
-      setEditedPermission(playlistData.playlist_permission);
-    }
-  }, [playlistData]);
+  const load = useCallback(() => getPlaylistById(playlistId), [playlistId]);
+  const { data: playlist, error, isLoading, retry } = useServerData(load, 'library');
 
-  // Fetch subscriber count when playlistData is available
-  useEffect(() => {
-    const fetchSubscriberCount = async () => {
-      if (playlistData && playlistData.playlist_id) {
-        try {
-          const count = await getSubscriberCount(playlistData.playlist_id);
-          setSubscriberCount(count);
-        } catch (error) {
-          console.error(error);
-          console.log('Not authorized to view subscriber count');
-          setSubscriberCount(null);
-        }
-      }
-    };
-    
-    fetchSubscriberCount();
-  }, [playlistData?.playlist_id]);
-
-  // Fetch playlist if not in Redux store
-  useEffect(() => {
-    const fetchPlaylistIfNeeded = async () => {
-      if (playlist && playlist.playlist_id === parseInt(playlistId)) {
-        // Use the playlist from Redux store
-        setPlaylistData(playlist);
-        setIsLoading(false);
-        return;
-      }
-
-      // Try to find playlist in dashboard data
-      const allPlaylists = [...(myPlaylists || []), ...(otherPlaylists || [])];
-      const foundPlaylist = allPlaylists.find(p => p.playlist_id === parseInt(playlistId));
-      
-      if (foundPlaylist) {
-        dispatch(setSelectedPlaylist(foundPlaylist));
-        setPlaylistData(foundPlaylist);
-        setIsLoading(false);
-        return;
-      }
-
-      // Fetch from API if not found in Redux store
-      try {
-        setIsLoading(true);
-        const { getPlaylistById } = await import('../services/playlistService');
-        const fetchedPlaylist = await getPlaylistById(parseInt(playlistId));
-        
-        if (fetchedPlaylist) {
-          dispatch(setSelectedPlaylist(fetchedPlaylist));
-          setPlaylistData(fetchedPlaylist);
-        } else {
-          toast.error('Playlist not found');
-          navigate('/dashboard');
-        }
-      } catch (error) {
-        console.error('Error fetching playlist:', error);
-        toast.error('Failed to load playlist');
-        navigate('/dashboard');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchPlaylistIfNeeded();  }, [playlistId, playlist, myPlaylists, otherPlaylists, dispatch, navigate]);
-
-  // Handler functions
-  const handleDeleteVideo = async (video) => {
-    if (window.confirm(`Are you sure you want to remove "${video.video_name}" from this playlist?`)) {
-      try {
-        await removeVideoFromPlaylist(video);
-        dispatch(removeVideo({
-          playlist_name: playlistData.playlist_name,
-          playlist_item_id: video.playlist_item_id
-        }));
-
-        if (playlistData.playlist_items.length === 1) {
-          navigate('/dashboard'); // Redirect to dashboard if no videos left
-          dispatch(clearPlaylist());
-        }
-        else {
-          dispatch(removeVideoFromSelectedPlaylist({ playlist_item_id: video.playlist_item_id }));
-          
-          // Update local state
-          setPlaylistData(prev => ({
-            ...prev,
-            playlist_items: prev.playlist_items.filter(item => item.playlist_item_id !== video.playlist_item_id)
-          }));
-        }
-        toast.success('Video removed successfully!');
-      } catch (error) {
-        console.error('Failed to remove video:', error);
-        toast.error(`Failed to remove video. ${error}.`); 
-      }
-    }
-  };
-
-  const savePlaylistName = async () => {
-    try {
-      await updatePlaylistName(playlistData.playlist_name, editedName);
-
-      dispatch(editSelectedPlaylistName(editedName));
-
-      dispatch(updatePlaylistData({
-        playlist_name: playlistData.playlist_name,
-        name: editedName, 
-        permission: null
-      }));
-
-      // Update local state
-      setPlaylistData(prev => ({
-        ...prev,
-        playlist_name: editedName
-      }));
-
-      // Exit edit mode
-      setIsEditingName(false);
-
-      toast.success('Playlist updated successfully!');
-    } catch (error) {
-      const errorMessage = error.message;
-      toast.error(errorMessage);
-      console.error(errorMessage);
-    }
-  };
-
-  const savePlaylistPermission = async () => {
-    try {
-      await updatePlaylistPermission(playlistData.playlist_id, editedPermission);
-
-      dispatch(editSelectedPlaylistPermission(editedPermission));
-
-      dispatch(updatePlaylistData({
-        playlist_name: playlistData.playlist_name,
-        name: null,
-        permission: editedPermission
-      }));
-
-      // Update local state
-      setPlaylistData(prev => ({
-        ...prev,
-        playlist_permission: editedPermission
-      }));
-
-      // Exit edit mode
-      setIsEditingPermission(false);
-
-      toast.success('Playlist permission updated successfully!');
-    } catch (error) {
-      const errorMessage = error.message;
-      toast.error(errorMessage);
-      console.error(errorMessage);
-    }
-  };
-
-  // Conditional rendering
-  if (isLoading) {
-    return (
-      <div className="dashboard-container">
-        <Navbar />
-        <div className="dashboard-content">
-          <div className="loading-message">Loading playlist...</div>
-        </div>
-      </div>
-    );
+  if (error) return <ErrorPage title="Playlist" error={error.message} back={BACK} onRetry={retry} />;
+  if (!playlist && isLoading) return <LoadingPage message="Loading playlist" />;
+  if (!playlist) {
+    return <ErrorPage title="Playlist not found" error="It may have been deleted, or it is private." back={BACK} />;
   }
 
-  if (!playlistData) {
-    return (
-      <div className="dashboard-container">
-        <Navbar />
-        <div className="dashboard-content">
-          <div className="not-found-message">Playlist not found</div>
-          <button className="back-button" onClick={() => navigate('/dashboard')}>
-            Go to Dashboard
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const videos = playlist.playlist_items;
+  const isMine = !isGuest && playlist.playlist_owner_id === user.user_id;
+  const canEdit = isMine && playlist.playlist_name !== GENERIC; // "Add video" needs that one
+
+  const removePlaylist = async () => {
+    if (!window.confirm(`Delete the playlist "${playlist.playlist_name}"? This cannot be undone.`)) return;
+    if (await attempt(() => deletePlaylist(playlist.playlist_id), 'Playlist deleted.')) navigate('/dashboard');
+  };
+  const removeVideo = (video) => {
+    if (!window.confirm(`Remove "${video.video_name}" from this playlist?`)) return;
+    attempt(() => removeVideoFromPlaylist(video.playlist_item_id), 'Video removed.');
+  };
 
   return (
-    <div className="dashboard-container">
-      <Navbar />
-      <div className="dashboard-content">
-        <button className="back-button" onClick={() => navigate('/dashboard')}>
-          ← Back to Dashboard
-        </button>
-        
-        {/* Playlist name with inline editing */}
-        <div className="playlist-title-container">
-          {isEditingName ? (
-            <div className="inline-edit-form">
-              <input
-                type="text"
-                value={editedName}
-                onChange={(e) => setEditedName(e.target.value)}
-                autoFocus
-                className="playlist-name-input"
-                maxLength={255}
-              />
-              <div className="edit-actions">
-                <button 
-                  onClick={savePlaylistName}
-                  disabled={!editedName.trim() || editedName === playlistData.playlist_name}
-                  className="save-btn"
-                >
-                  Save
-                </button>
-                <button 
-                  onClick={() => {
-                    setEditedName(playlistData.playlist_name); // Reset to original
-                    setIsEditingName(false);
-                  }}
-                  className="cancel-btn"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="playlist-title-display">
-              <h2>{playlistData.playlist_name}</h2>
-              {isOwner && (
-                <button
-                  className="edit-icon edit-title-btn"
-                  onClick={() => setIsEditingName(true)}
-                  title="Edit playlist name"
-                >
-                  ✏️
-                </button>
-              )}
-            </div>
+    <Page>
+      <PageHeader
+        title={playlist.playlist_name}
+        back={BACK}
+        meta={[
+          countOf(videos.length, 'video'), permissionLabel(playlist.playlist_permission), `By ${playlist.playlist_owner_name}`,
+        ].join(' · ')}
+      >
+        <FavoritesStar playlistId={playlist.playlist_id} />
+        {videos.length > 0 && (
+          <Link to={`/playlist/${playlistId}/summaries`} className="button">
+            <FileText aria-hidden />
+            All summaries
+          </Link>
+        )}
+        {canEdit && (
+          <button type="button" className="button" onClick={() => setIsSharing(true)}>
+            <Users aria-hidden />
+            Share
+          </button>
+        )}
+        {canEdit && !isEditing && (
+          <button type="button" className="button" onClick={() => setIsEditing(true)}>
+            <Pencil aria-hidden />
+            Edit
+          </button>
+        )}
+        {canEdit && (
+          <button type="button" className="button danger" onClick={removePlaylist}>
+            <Trash2 aria-hidden />
+            Delete
+          </button>
+        )}
+      </PageHeader>
+
+      {isSharing && <ShareModal playlist={playlist} onClose={() => setIsSharing(false)} />}
+      {isEditing && <EditPlaylistForm playlist={playlist} onClose={() => setIsEditing(false)} />}
+
+      {videos.length === 0 && (
+        <div className="empty">
+          <p>This playlist is empty.</p>
+          {isMine && (
+            <Link to={`/add-video?playlist=${playlist.playlist_id}`} className="button small"><Plus aria-hidden />Add video</Link>
           )}
         </div>
-
-        <div className="playlist-header">
-          <div className="permission-container"> 
-            {isEditingPermission ? (
-              <div className="permission-toggles-container"> 
-                <div className="permission-toggles-group">
-                  <button
-                    className={`permission-toggles ${editedPermission === 'unlisted' ? 'active' : ''}`}
-                    onClick={() => setEditedPermission('unlisted')}
-                  >
-                    <span className="permission-icon">🔗</span>
-                    <span>Unlisted</span>
-                  </button>
-
-                  <button
-                    className={`permission-toggles ${editedPermission === 'public' ? 'active' : ''}`}
-                    onClick={() => setEditedPermission('public')}
-                  >
-                    <span className="permission-icon">👥</span>
-                    <span>Public</span>
-                  </button>
-
-                  <button
-                    className={`permission-toggles ${editedPermission === 'private' ? 'active' : ''}`}
-                    onClick={() => setEditedPermission('private')}
-                  >
-                    <span className="permission-icon">🔒</span>
-                    <span>Private</span>
-                  </button>
-                </div>
-                <div className="permission-edit-actions">
-                  <button
-                    onClick={savePlaylistPermission}
-                    disabled={editedPermission === playlistData.playlist_permission}
-                    className="save-btn"
-                  >
-                    Save
-                  </button>
-                  <button
-                    onClick={() => {
-                      setEditedPermission(playlistData.playlist_permission);
-                      setIsEditingPermission(false);
-                    }}
-                    className="cancel-btn"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ) : (
-                <div className="inline-edit-form"> 
-                <p>Permission: {playlistData.playlist_permission}</p>
-                {isOwner && (
-                  <button
-                    className="edit-icon"
-                    onClick={() => setIsEditingPermission(true)}
-                    title="Edit playlist permission"
-                  >
-                    ✏️
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-          
-          <div className='playlist-owner'>
-            <p>Owner: {playlistData.playlist_owner_name}</p>
-          </div>
-          {subscriberCount !== null && (
-            <div className="subscriber-actions-group">
-              <p>Subscribers: {subscriberCount}</p>
-              <button className="subscribe-button" onClick={() => setShowSubscribeModal(true)}>
-                Add
-              </button>
-              |
-              <button className="unsubscribe-button" onClick={() => setShowUnsubscribeModal(true)}>
+      )}
+      <div className="grid">
+        {videos.map((video) => (
+          <VideoCard key={video.playlist_item_id} video={video} to={`/playlist/${playlistId}/video/${video.external_id}`}>
+            <ContentLinks videoId={video.external_id} />
+            {isMine && (
+              <button type="button" className="remove" onClick={() => removeVideo(video)} aria-label={`Remove ${video.video_name}`}>
                 Remove
               </button>
-            </div>
-          )}
-          
-          <div className="playlist-summary-action">
-            <button 
-              className="view-all-summaries-button" 
-              onClick={() => navigate(`/playlist/${playlistId}/summaries`)}
-            >
-              📝 View Summary of All Videos
-            </button>
-          </div>
-        </div>
-        <div className="content-grid-playlist">
-          {playlistData.playlist_items && playlistData.playlist_items.map(video => (
-            <div 
-              className="video-card" 
-              key={video.video_id || video.external_id}
-              onClick={() => navigate(`/playlist/${playlistId}/video/${video.external_id}`)}
-            >
-              <h4>{video.video_name}</h4>
-              <div className="thumbnail-container">
-                <img 
-                  src={`https://img.youtube.com/vi/${video.external_id}/hqdefault.jpg`} 
-                  alt={video.subject}
-                />
-                <div 
-                  className="summary-link"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    navigate(`/trivia/${video.video_id}/summary`);
-                  }}
-                >
-                  <span className="summary-icon">📝</span>
-                  <span className="summary-text">View Summary</span>
-                </div>
-              </div>
-              <div className="video-info">
-                <h5>Subject: {video.subject}</h5>
-                <small>Length: {video.length}</small>
-              </div>
-              {/* Delete button for playlist owner */}
-              {isOwner && (
-                <div className="video-delete-button" onClick={(e) => {
-                    e.stopPropagation(); // Prevent opening the video
-                    handleDeleteVideo(video);
-                  }}
-                >
-                  🗑️
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-        {showSubscribeModal && (
-          <SubscribeModal 
-            playlistId={playlistData.playlist_id}
-            onClose={() => setShowSubscribeModal(false)}
-            onSubscribed={() => {
-              // Refresh subscriber count if authorized
-              getSubscriberCount(playlistData.playlist_id)
-                .then(count => setSubscriberCount(count))
-                .catch(err => setSubscriberCount(null));
-            }}
-          />
-        )}
-        {showUnsubscribeModal && (
-          <UnsubscribeModal 
-            playlistId={playlistData.playlist_id}
-            onClose={() => setShowUnsubscribeModal(false)}
-            onUnsubscribed={() => {
-              getSubscriberCount(playlistData.playlist_id)
-                .then(count => setSubscriberCount(count))
-                .catch(err => setSubscriberCount(null));
-            }}
-          />
-        )}
+            )}
+          </VideoCard>
+        ))}
       </div>
-    </div>
+    </Page>
   );
 }
 
