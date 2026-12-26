@@ -1,164 +1,116 @@
-import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { registerUser } from '../services/api';
-import axios from 'axios';
-import { config } from '../config/config';
-import '../styles/Register.css';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { confirmEmail, register } from '../services/session';
+import NewPasswordFields from './NewPasswordFields';
+import { Page } from './Page';
+
+const EMPTY = { firstName: '', lastName: '', age: '', email: '' };
+
+/** Runs one request at a time and keeps what went wrong. */
+const useAttempt = () => {
+  const [problem, setProblem] = useState(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const attempt = async (action) => {
+    setIsBusy(true);
+    setProblem(null);
+    try {
+      await action();
+    } catch (error) {
+      setProblem(error.message);
+    }
+    setIsBusy(false);
+  };
+  return { problem, setProblem, isBusy, attempt };
+};
+
+function ConfirmForm({ message }) {
+  const navigate = useNavigate();
+  const [code, setCode] = useState('');
+  const { problem, isBusy, attempt } = useAttempt();
+  return (
+    <Page className="page sign-in">
+      <h1>Check your email</h1>
+      <p className="muted">{message}</p>
+      {problem && <p className="notice problem" role="alert">{problem}</p>}
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          attempt(async () => {
+            await confirmEmail(code.trim());
+            navigate('/', { state: { isConfirmed: true } });
+          });
+        }}
+      >
+        <div className="field">
+          <label htmlFor="code">Confirmation code</label>
+          <input id="code" type="text" className="input" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus required />
+          <p className="muted">Or open the link in the email.</p>
+        </div>
+        <button type="submit" className="button primary" disabled={isBusy || !code.trim()}>Confirm</button>
+      </form>
+      <p className="muted">Already confirmed? <Link to="/">Sign in</Link></p>
+    </Page>
+  );
+}
 
 function Register() {
-  const navigate = useNavigate();
-  const [email, setEmail] = useState('');
+  const [form, setForm] = useState(EMPTY);
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [firstName, setFirstName] = useState('');
-  const [lastName, setLastName] = useState('');
-  const [age, setAge] = useState('');
-  const [errorMsg, setErrorMsg] = useState(null);
-  const [successMsg, setSuccessMsg] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [isRegistered, setIsRegistered] = useState(false);
-  const [confirmationCode, setConfirmationCode] = useState('');
-  const [verifying, setVerifying] = useState(false);
-  const handleSubmit = async (e) => {
+  const [repeated, setRepeated] = useState('');
+  const [doneMessage, setDoneMessage] = useState(null);
+  const { problem, setProblem, isBusy, attempt } = useAttempt();
+  const change = (field) => (e) => setForm({ ...form, [field]: e.target.value });
+
+  if (doneMessage) return <ConfirmForm message={doneMessage} />;
+
+  const handleSubmit = (e) => {
     e.preventDefault();
-    if (password !== confirmPassword) {
-      setErrorMsg("Passwords do not match.");
-      return;
-    }
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const response = await registerUser({ email, password, firstName, lastName, age: parseInt(age) });
-      console.log(response.status);
-      if(response.status === "success"){
-        setSuccessMsg("Registration successful! We've sent a confirmation email to your address. Please verify your email by clicking the link in the email or entering the confirmation code below.");
-        setIsRegistered(true);
-      } else {
-        setErrorMsg(response.reason);
-      }
-    } catch (error) {
-      const errMsg = error.reason || error.message || 'An error occurred during registration.';
-      setErrorMsg(errMsg);
-    } finally {
-      setLoading(false);
+    if (password !== repeated) setProblem('The passwords are different.');
+    else if (password.length < 8) setProblem('The password needs at least 8 characters.');
+    else {
+      attempt(async () => {
+        const message = await register({
+          email: form.email.trim(),
+          password,
+          firstName: form.firstName.trim(),
+          lastName: form.lastName.trim(),
+          age: Number(form.age),
+        });
+        setDoneMessage(message || `We sent a confirmation code to ${form.email.trim()}.`);
+      });
     }
   };
-    const handleConfirmationSubmit = (e) => {
-    e.preventDefault();
-    if (!confirmationCode.trim()) {
-      setErrorMsg("Please enter the confirmation code.");
-      return;
-    }
-    
-    // Redirect to the confirmation URL with the code
-    // window.location.href = `https://focus-flow-236589840712.me-west1.run.app/confirm_email?passcode=${confirmationCode}`;
-    window.location.href = `${config.baseURL}/confirm_email?passcode=${confirmationCode}`;
-  };
+
   return (
-    <div className="register-container">
-      <h2>{isRegistered ? "Verify Email" : "Register"}</h2>
-      
-      {errorMsg && <p className="error">{errorMsg}</p>}
-      {successMsg && <p className="success">{successMsg}</p>}
-      {(loading || verifying) && <p className="loading">Please wait...</p>}
-      
-      {!isRegistered ? (
-        // Registration Form
-        <form onSubmit={handleSubmit} className="register-form">
-          <label>
-            First Name:
-            <input 
-              type="text" 
-              value={firstName} 
-              onChange={(e)=>setFirstName(e.target.value)} 
-              required 
-            />
-          </label>
-          <label>
-            Last Name:
-            <input 
-              type="text" 
-              value={lastName} 
-              onChange={(e)=>setLastName(e.target.value)} 
-              required 
-            />
-          </label>
-          <label>
-            Age:
-            <input 
-              type="number" 
-              value={age} 
-              onChange={(e)=>setAge(e.target.value)} 
-              required 
-            />
-          </label>
-          <label>
-            Email:
-            <input 
-              type="email" 
-              value={email} 
-              onChange={(e)=>setEmail(e.target.value)} 
-              required 
-            />
-          </label>
-          <label>
-            Password:
-            <input 
-              type="password" 
-              value={password} 
-              onChange={(e)=>setPassword(e.target.value)} 
-              required 
-            />
-          </label>
-          <label>
-            Confirm Password:
-            <input 
-              type="password" 
-              value={confirmPassword} 
-              onChange={(e)=>setConfirmPassword(e.target.value)} 
-              required 
-            />
-          </label>
-          <button type="submit" disabled={loading}>Register</button>
-        </form>
-      ) : (
-        // Email Verification Form
-        <form onSubmit={handleConfirmationSubmit} className="confirmation-form">          <p className="verification-info">
-            Check your email at <strong>{email}</strong> for a confirmation link. 
-            You can click the link directly from your email or enter the code below to be redirected to the verification page.
-          </p>
-          <label>
-            Confirmation Code:
-            (Check The Spam Folder if you don't see the email)
-            <input 
-              type="text" 
-              value={confirmationCode} 
-              onChange={(e)=>setConfirmationCode(e.target.value)} 
-              placeholder="Enter code from email"
-              required 
-            />
-          </label>
-          <button type="submit">Go to Verification Page</button>
-        </form>
-      )}
-      
-      <p>
-        {isRegistered ? (
-          <button 
-            className="text-link" 
-            onClick={() => {
-              setIsRegistered(false);
-              setSuccessMsg(null);
-              setErrorMsg(null);
-            }}
-          >
-            Back to Registration
-          </button>
-        ) : (
-          <span>Already have an account? <Link to="/">Login Here</Link></span>
-        )}
-      </p>
-    </div>
+    <Page className="page sign-in">
+      <h1>Create an account</h1>
+      <p className="muted">Keep your own videos and playlists, and see how focused you were.</p>
+      {problem && <p className="notice problem" role="alert">{problem}</p>}
+      <form className="form" onSubmit={handleSubmit}>
+        <div className="field-pair">
+          <div className="field">
+            <label htmlFor="first-name">First name</label>
+            <input id="first-name" type="text" className="input" autoComplete="given-name" value={form.firstName} onChange={change('firstName')} required />
+          </div>
+          <div className="field">
+            <label htmlFor="last-name">Last name</label>
+            <input id="last-name" type="text" className="input" autoComplete="family-name" value={form.lastName} onChange={change('lastName')} required />
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="age">Age</label>
+          <input id="age" type="number" className="input" min="1" max="120" inputMode="numeric" value={form.age} onChange={change('age')} required />
+        </div>
+        <div className="field">
+          <label htmlFor="email">Email</label>
+          <input id="email" type="email" className="input" autoComplete="email" value={form.email} onChange={change('email')} required />
+        </div>
+        <NewPasswordFields label="Password" value={password} onChange={setPassword} repeated={repeated} onRepeatedChange={setRepeated} />
+        <button type="submit" className="button primary" disabled={isBusy}>Create account</button>
+      </form>
+      <p className="muted">Already have an account? <Link to="/">Sign in</Link></p>
+    </Page>
   );
 }
 

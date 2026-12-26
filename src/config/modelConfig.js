@@ -2,7 +2,10 @@
 // This file contains configurations for different ONNX models used for engagement prediction
 
 /**
- * Available ONNX models with their specific configurations
+ * Available ONNX models with their specific configurations.
+ *
+ * All of them were trained on 10 second clips at 10 fps, so 100 frames. The V4.x
+ * exports accept any sequence length; 30 was only the size of the dummy input.
  */
 export const AVAILABLE_MODELS = {
   'v4': {
@@ -50,11 +53,11 @@ export const AVAILABLE_MODELS = {
     description: 'Enhanced multi-task model with improved training and better accuracy',
     version: '4.2',
     inputFormat: {
-      sequenceLength: 30,
+      sequenceLength: 100,
       numLandmarks: 478,
       numCoords: 3,
       tensorName: 'input_x',
-      tensorShape: [1, 30, 478, 3],
+      tensorShape: [1, 100, 478, 3],
       requiresNormalization: true,
       normalizationMethod: 'distance_based'
     },
@@ -89,11 +92,11 @@ export const AVAILABLE_MODELS = {
     description: 'Latest multi-task model with enhanced performance and accuracy',
     version: '4.3',
     inputFormat: {
-      sequenceLength: 30,
+      sequenceLength: 100,
       numLandmarks: 478,
       numCoords: 3,
       tensorName: 'input_x',
-      tensorShape: [1, 30, 478, 3],
+      tensorShape: [1, 100, 478, 3],
       requiresNormalization: true,
       normalizationMethod: 'distance_based'
     },
@@ -126,11 +129,11 @@ export const AVAILABLE_MODELS = {
     description: 'Advanced multi-task model with latest optimizations and enhanced accuracy',
     version: '4.7',
     inputFormat: {
-      sequenceLength: 30,
+      sequenceLength: 100,
       numLandmarks: 478,
       numCoords: 3,
       tensorName: 'input_x',
-      tensorShape: [1, 30, 478, 3],
+      tensorShape: [1, 100, 478, 3],
       requiresNormalization: false,
       normalizationMethod: 'distance_based'
     },
@@ -165,11 +168,11 @@ export const AVAILABLE_MODELS = {
     description: 'Enhanced multi-task model with improved training and optimized performance',
     version: '4.66',
     inputFormat: {
-      sequenceLength: 30,
+      sequenceLength: 100,
       numLandmarks: 478,
       numCoords: 3,
       tensorName: 'input_x',
-      tensorShape: [1, 30, 478, 3],
+      tensorShape: [1, 100, 478, 3],
       requiresNormalization: true,
       normalizationMethod: 'distance_based'
     },
@@ -307,7 +310,6 @@ export const setActiveModel = (modelId) => {
   }
   
   activeModelConfig = AVAILABLE_MODELS[modelId];
-  console.log(`Active model changed to: ${activeModelConfig.name} (${modelId})`);
   
   // Store preference in localStorage
   try {
@@ -344,68 +346,8 @@ export const getModelConfig = (modelId) => {
   return AVAILABLE_MODELS[modelId] ? { ...AVAILABLE_MODELS[modelId] } : null;
 };
 
-/**
- * Generate possible paths for a model file
- * @param {string} filename - Model filename
- * @returns {string[]} Array of possible paths
- */
-export const getModelPaths = (filename) => {
-  return [
-    `./models/${filename}`,
-    `/models/${filename}`,
-    `/focus-flow-client/models/${filename}`,
-    `../hooks/${filename}`,
-    `${window.location.pathname}models/${filename}`,
-    `${window.location.origin}/models/${filename}`,
-    `${window.location.origin}/focus-flow-client/models/${filename}`,
-    `${window.location.origin}${window.location.pathname}models/${filename}`
-  ];
-};
-
-/**
- * Validate model configuration
- * @param {Object} config - Model configuration to validate
- * @returns {boolean} Whether the configuration is valid
- */
-export const validateModelConfig = (config) => {
-  const requiredFields = [
-    'id', 'name', 'filename', 'inputFormat', 'outputFormat'
-  ];
-  
-  const requiredInputFields = [
-    'sequenceLength', 'numLandmarks', 'numCoords', 'tensorName', 'tensorShape'
-  ];
-  
-  const requiredOutputFields = [
-    'tensorName', 'outputType', 'numClasses'
-  ];
-  
-  // Check required top-level fields
-  for (const field of requiredFields) {
-    if (!config[field]) {
-      console.error(`Missing required field: ${field}`);
-      return false;
-    }
-  }
-  
-  // Check required input format fields
-  for (const field of requiredInputFields) {
-    if (!config.inputFormat[field]) {
-      console.error(`Missing required inputFormat field: ${field}`);
-      return false;
-    }
-  }
-  
-  // Check required output format fields
-  for (const field of requiredOutputFields) {
-    if (!config.outputFormat[field]) {
-      console.error(`Missing required outputFormat field: ${field}`);
-      return false;
-    }
-  }
-  
-  return true;
-};
+/** Where a model file is served from. */
+export const getModelUrl = (filename) => `${import.meta.env.BASE_URL}models/${filename}`;
 
 /**
  * Initialize model configuration system
@@ -414,15 +356,9 @@ export const validateModelConfig = (config) => {
 export const initializeModelConfig = () => {
   try {
     const savedModelId = localStorage.getItem('focusflow_active_model');
-    if (savedModelId && AVAILABLE_MODELS[savedModelId]) {
-      setActiveModel(savedModelId);
-      console.log(`Restored active model from localStorage: ${savedModelId}`);
-    } else {
-      console.log(`Using default model: ${DEFAULT_MODEL_ID}`);
-    }
+    if (savedModelId && AVAILABLE_MODELS[savedModelId]) setActiveModel(savedModelId);
   } catch (error) {
     console.warn('Failed to restore model preference from localStorage:', error);
-    console.log(`Using default model: ${DEFAULT_MODEL_ID}`);
   }
 };
 

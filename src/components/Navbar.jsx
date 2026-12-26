@@ -1,41 +1,73 @@
-import React from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import '../styles/Navbar.css';
-import { logoutUser } from '../services/api';
-import { useDispatch } from 'react-redux'; 
-import { persistor } from '../redux/store';
+import { useState } from 'react';
+import {
+  LogOut, Menu, Plus, UserRound, X,
+} from 'lucide-react';
+import { Link, NavLink } from 'react-router-dom';
+import { toast } from 'react-toastify';
+import useSession from '../hooks/useSession';
+import { signOut } from '../services/session';
+import ThemeToggle from './ThemeToggle';
+
+const LINKS = [
+  { to: '/dashboard', label: 'Dashboard' },
+  { to: '/trivia', label: 'Quizzes & summaries' },
+  { to: '/groups', label: 'Groups', needsAccount: true },
+];
+
+const handleSignOut = () => signOut().catch((error) => toast.error(`You are still signed in. ${error.message}`));
 
 function Navbar() {
-  const navigate = useNavigate();
-  const dispatch = useDispatch();
+  const { status, isGuest } = useSession();
+  const [isOpen, setIsOpen] = useState(false); // only matters on small screens
+  const close = () => setIsOpen(false);
 
-  const handleLogout = async () => {
-    try {
-      await logoutUser();
-      // Clear session data from Redux store
-      dispatch({ type: 'user/logoutUser' });
-      await persistor.purge();
+  if (status !== 'signed-in') {
+    return (
+      <header className="navbar">
+        <div className="navbar-inner signed-out">
+          <Link to="/" className="brand">Focus Flow</Link>
+          <ThemeToggle />
+        </div>
+      </header>
+    );
+  }
 
-    } catch (err) {
-      console.error('Logout failed:', err);
-    }
-    navigate('/');
+  return (
+    <header className="navbar">
+      <nav className="navbar-inner" aria-label="Main">
+        <Link to="/dashboard" className="brand" onClick={close}>Focus Flow</Link>
 
-  };
+        <div className={`navbar-links ${isOpen ? 'open' : ''}`} id="navbar-links">
+          {LINKS.filter((link) => !isGuest || !link.needsAccount).map(({ to, label }) => (
+            <NavLink key={to} to={to} onClick={close}>{label}</NavLink>
+          ))}
+          {!isGuest && (
+            <NavLink to="/add-video" className="add-video" onClick={close}>
+              <Plus aria-hidden />
+              Add video
+            </NavLink>
+          )}
+        </div>
 
-  return (    <nav className="navbar">      <div className="navbar-left">
-        <Link to="/dashboard" className="navbar-brand">Focus Flow</Link>
-        <button className="nav-button" onClick={() => navigate('/dashboard')}>Dashboard</button>
-        <button className="nav-button" onClick={() => navigate('/groups')}>Groups</button>
-        <button className="nav-button" onClick={() => navigate('/add-video')}>Add Video</button>
-        <button className="nav-button" onClick={() => navigate('/create-playlist')}>Create Playlist</button>
-        <button className="nav-button" onClick={() => navigate('/trivia')}>Trivia/Summaries</button>
-      </div>
-      <div className="navbar-right">
-        <button className="nav-button account-button" onClick={() => navigate('/my-account')}>My Account</button>
-        <button className="logout-button" onClick={handleLogout}>Logout</button>
-      </div>
-    </nav>
+        <ThemeToggle />
+        <NavLink to="/my-account" className="icon-button" onClick={close} aria-label="My account" title="My account">
+          <UserRound aria-hidden />
+        </NavLink>
+        <button type="button" className="icon-button" onClick={handleSignOut} aria-label="Sign out" title="Sign out">
+          <LogOut aria-hidden />
+        </button>
+        <button
+          type="button"
+          className="icon-button navbar-menu"
+          onClick={() => setIsOpen(!isOpen)}
+          aria-expanded={isOpen}
+          aria-controls="navbar-links"
+          aria-label="Menu"
+        >
+          {isOpen ? <X aria-hidden /> : <Menu aria-hidden />}
+        </button>
+      </nav>
+    </header>
   );
 }
 

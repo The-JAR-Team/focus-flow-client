@@ -1,81 +1,97 @@
-// components/QuestionModals.jsx
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import Modal from './Modal';
 
-export function QuestionModal({ question, onAnswer, language }) {
-  // attention check if no real question
-  if (!question.text && (!question.answers || question.answers.length === 0)) {
+const TEXT = {
+  English: {
+    attention: 'Are you paying attention?',
+    noQuestions: 'No questions available at this time.',
+    continue: 'Continue',
+    question: 'Question',
+    dontKnow: "I don't know",
+    correct: 'Correct',
+    incorrect: 'Not correct',
+    continuingIn: (seconds) => `Continuing in ${seconds}`,
+    whatNext: 'What would you like to do?',
+    keepWatching: 'Continue watching',
+    rewind: 'Rewind to the explanation',
+  },
+  Hebrew: {
+    attention: 'האם אתה מתמקד?',
+    noQuestions: 'אין שאלות זמינות כרגע.',
+    continue: 'המשך',
+    question: 'שאלה',
+    dontKnow: 'לא יודע/ת',
+    correct: 'נכון!',
+    incorrect: 'לא נכון.',
+    continuingIn: (seconds) => `ממשיך בעוד ${seconds}`,
+    whatNext: 'מה תרצה לעשות?',
+    keepWatching: 'המשך צפייה',
+    rewind: 'חזרה להסבר',
+  },
+};
+
+const directionOf = (language) => (language === 'Hebrew' ? 'rtl' : 'ltr');
+
+export function QuestionModal({ question, onAnswer, onContinue }) {
+  const text = TEXT[question.language];
+
+  // Looked away, but nothing has been explained yet that we could ask about.
+  if (!question.text) {
     return (
-      <div className="modal-overlay" role="dialog" aria-modal="true">
-        <div className="modal-content"
-             style={{ direction: language === 'Hebrew' ? 'rtl' : 'ltr' }}>
-          <h3>{language === 'Hebrew' ? 'האם אתה מתמקד?' : 'Are you in attention?'}</h3>
-          <p>{language === 'Hebrew' ? 'אין שאלות זמינות כרגע.' : 'No questions available at this time.'}</p>
-          <button onClick={() => onAnswer('continue')}>
-            {language === 'Hebrew' ? 'המשך' : 'Continue'}
-          </button>
-        </div>
-      </div>
+      <Modal label={text.attention} dir={directionOf(question.language)} onDismiss={onContinue}>
+        <h2>{text.attention}</h2>
+        <p className="modal-text">{text.noQuestions}</p>
+        <button type="button" className="button primary" onClick={onContinue}>{text.continue}</button>
+      </Modal>
     );
   }
 
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true">
-      <div className="modal-content" style={{ direction: language === 'Hebrew' ? 'rtl' : 'ltr' }}>
-        <h3>{language === 'Hebrew' ? 'שאלה:' : 'Question:'}</h3>
-        <p>{question.text}</p>
-        <div className="answers">
-          {question.answers.map((ans) => (
-            <button 
-              key={ans.key} 
-              onClick={() => onAnswer(ans.key)}
-              className={ans.key === 'dontknow' ? 'dont-know' : ''}
-            >
-              {ans.text}
-            </button>
-          ))}
-        </div>
+    <Modal label={text.question} dir={directionOf(question.language)}>
+      <h2 className="modal-question">{question.text}</h2>
+      <div className="answers">
+        {question.answers.map((answer) => (
+          <button type="button" className="answer" key={answer.key} onClick={() => onAnswer(answer.isCorrect)}>
+            {answer.text}
+          </button>
+        ))}
       </div>
-    </div>
+      <button type="button" className="button quiet dont-know" onClick={() => onAnswer(false)}>
+        {text.dontKnow}
+      </button>
+    </Modal>
   );
 }
 
 export function DecisionModal({ isCorrect, onDecision, language }) {
-  const [timer, setTimer] = useState(2);
-
-  // Countdown timer when answer is correct
+  const text = TEXT[language];
+  const [secondsLeft, setSecondsLeft] = useState(2);
+  const onDecisionRef = useRef(onDecision);
   useEffect(() => {
-    if (!isCorrect) return;
-    const id = setInterval(() => setTimer(prev => prev - 1), 1000);
-    return () => clearInterval(id);
-  }, [isCorrect]);
+    onDecisionRef.current = onDecision;
+  });
 
-  // Trigger parent decision once timer reaches zero
   useEffect(() => {
-    if (isCorrect && timer <= 0) {
-      onDecision('continue');
+    if (!isCorrect) return undefined;
+    if (secondsLeft <= 0) {
+      onDecisionRef.current('continue');
+      return undefined;
     }
-  }, [isCorrect, timer, onDecision]);
+    const timer = setTimeout(() => setSecondsLeft((seconds) => seconds - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [isCorrect, secondsLeft]);
 
+  const verdict = isCorrect ? text.correct : text.incorrect;
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true">
-      <div className="modal-content" style={{ direction: language === 'Hebrew' ? 'rtl' : 'ltr' }}>
-        <h3>{isCorrect ? (language === 'Hebrew' ? 'נכון!' : 'Correct!') : (language === 'Hebrew' ? 'לא נכון.' : 'Incorrect.')}</h3>
-        {isCorrect ? (
-          <p>{language === 'Hebrew' ? `ממשיך בעוד ${timer}...` : `Continuing in ${timer}...`}</p>
-        ) : (
-          <>
-            <p>{language === 'Hebrew' ? 'מה תרצה לעשות?' : 'What would you like to do?'}</p>
-            <div className="decision-buttons">
-              <button onClick={() => onDecision('continue')}>
-                {language === 'Hebrew' ? 'המשך צפייה' : 'Continue Watching'}
-              </button>
-              <button onClick={() => onDecision('rewind')}>
-                {language === 'Hebrew' ? 'חזור אחורה' : 'Rewind'}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+    <Modal label={verdict} dir={directionOf(language)}>
+      <h2 className={isCorrect ? 'verdict correct' : 'verdict incorrect'}>{verdict}</h2>
+      <p className="modal-text">{isCorrect ? text.continuingIn(secondsLeft) : text.whatNext}</p>
+      {!isCorrect && (
+        <div className="button-row">
+          <button type="button" className="button primary" onClick={() => onDecision('rewind')}>{text.rewind}</button>
+          <button type="button" className="button" onClick={() => onDecision('continue')}>{text.keepWatching}</button>
+        </div>
+      )}
+    </Modal>
   );
 }

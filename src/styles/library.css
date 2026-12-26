@@ -1,0 +1,212 @@
+/* Videos and playlists as cards, on the dashboard, playlist and quiz pages. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 32px 20px;
+}
+
+.card {
+  position: relative;
+  min-width: 0;
+}
+
+.card h3 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  font-weight: 500;
+  -webkit-line-clamp: 2;
+  line-height: 1.35;
+  text-wrap: wrap;
+}
+
+.card-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.card-link::after { /* the whole card opens the item */
+  position: absolute;
+  border-radius: var(--radius);
+  content: '';
+  inset: 0;
+}
+
+.card-link:focus-visible { outline: none; }
+.card-link:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.card:hover .card-link { color: var(--accent); }
+.card .muted { margin-top: 2px; }
+
+.card-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.card-title .icon-button {
+  position: relative;
+  z-index: 1;
+  margin: -8px -8px -10px 0;
+}
+
+.card-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 6px;
+  font-size: 0.875rem;
+}
+
+.card-links > * {
+  position: relative;
+  z-index: 1;
+}
+
+.card-links a:not(.button) {
+  padding: 2px 0;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.card-links a:not(.button):hover { text-decoration: underline; }
+
+.card-links .remove {
+  margin-inline-start: auto;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+.card-links .remove:hover { color: var(--bad); }
+
+.highlighted {
+  border-radius: var(--radius);
+  outline: 2px solid var(--accent);
+  outline-offset: 8px;
+}
+
+.cover {
+  position: relative;
+  margin-bottom: 12px;
+}
+
+.thumbnail {
+  position: relative;
+  display: grid;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  place-items: center;
+}
+
+.thumbnail img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover; /* cuts off the black bars YouTube adds */
+}
+
+.thumbnail::after { /* keeps white pictures apart from a white page */
+  position: absolute;
+  border: 1px solid var(--ink);
+  border-radius: inherit;
+  content: '';
+  inset: 0;
+  opacity: 0.1;
+}
+
+.cover-label {
+  position: absolute;
+  right: 8px;
+  bottom: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 78%);
+  color: #ffffff;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.playlist .cover { margin-top: 8px; }
+
+.playlist .cover::before { /* a second sheet behind the first */
+  position: absolute;
+  z-index: -1;
+  top: -6px;
+  height: 24px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--border);
+  content: '';
+  inset-inline: 12px;
+}
+
+.playlist { isolation: isolate; }
+
+.watch-progress {
+  position: absolute;
+  bottom: 0;
+  overflow: hidden;
+  height: 4px;
+  border-radius: 0 0 var(--radius) var(--radius);
+  background: rgb(0 0 0 / 45%);
+  inset-inline: 0;
+}
+
+.watch-progress div {
+  height: 100%;
+  background: #6cabff; /* sits on a picture, so the same in both themes */
+}
+
+/* --- dashboard ------------------------------------------------------------ */
+.collapse {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  font-weight: inherit;
+}
+
+.collapse .muted { font-weight: 400; }
+
+.collapse svg {
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+
+.collapse[aria-expanded='false'] svg { transform: rotate(-90deg); }
+
+/* --- playlist and video forms --------------------------------------------- */
+.edit-playlist {
+  max-width: 520px;
+  margin-bottom: 36px;
+}
+
+.playlist-choices {
+  overflow-y: auto;
+  max-height: 260px;
+}
+
+.video-frame {
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
+  background: #000000;
+}
+
+.video-frame > div { height: 100%; }
+
+.video-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+}

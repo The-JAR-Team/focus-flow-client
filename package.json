@@ -5,32 +5,27 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/prepare-assets.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/prepare-assets.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "deploy": "npm run build && gh-pages -d dist",
-  "copy-model": "node copy-model.js",
-  "setup-model": "node copy-model.js",
-  "postbuild": "node copy-model.js",
-  "predev": "node copy-model.js"
+    "test": "node --test tests/*.test.mjs",
+    "lint": "eslint ."
   },
   "dependencies": {
-    "@mediapipe/camera_utils": "^0.3.1675466862",
+    "@fontsource-variable/rubik": "^6.0.0",
     "@mediapipe/face_mesh": "^0.4.1633559619",
-    "@reduxjs/toolkit": "^2.6.1",
-    "axios": "^1.8.4",
-    "chart.js": "^4.5.0",
+    "chart.js": "^4.6.4",
+    "lucide-react": "^1.96.0",
     "onnxruntime-web": "^1.22.0",
     "react": "^19.0.0",
     "react-chartjs-2": "^5.3.0",
     "react-dom": "^19.0.0",
-    "react-redux": "^9.2.0",
     "react-router-dom": "^7.4.0",
     "react-toastify": "^11.0.5",
-    "react-youtube": "^10.1.0",
-    "redux": "^5.0.1",
-    "redux-persist": "^6.0.0",
-    "youtube-transcript": "^1.2.1"
+    "react-youtube": "^10.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.21.0",

@@ -1,0 +1,59 @@
+/* --- signing in and up ---------------------------------------------------- */
+.navbar-inner.signed-out { justify-content: space-between; }
+
+.page.sign-in {
+  max-width: 448px;
+  padding-top: clamp(32px, 10vh, 96px);
+}
+
+.sign-in h1 + .muted { margin-top: 6px; }
+.sign-in > .notice { margin-top: 20px; }
+.sign-in > .form { margin-top: 28px; }
+.sign-in > .form > .button,
+.sign-in > .button { width: 100%; }
+.sign-in > .muted:last-child { margin-top: 24px; }
+
+.or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.or::before,
+.or::after {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  content: '';
+}
+
+.strength {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.strength span {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--control-hover);
+}
+
+.strength[data-score='1'] span:nth-child(-n + 1),
+.strength[data-score='2'] span:nth-child(-n + 2) { background: var(--bad); }
+.strength[data-score='3'] span:nth-child(-n + 3),
+.strength[data-score='4'] span:nth-child(-n + 4) { background: var(--accent); }
+.strength[data-score='5'] span { background: var(--good); }
+
+/* --- sharing a playlist --------------------------------------------------- */
+.share-form {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.share-form .input { flex: 1; min-width: 0; }
+.modal > .notice { margin-bottom: 16px; }

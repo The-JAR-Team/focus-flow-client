@@ -1,0 +1,156 @@
+/* --- account -------------------------------------------------------------- */
+.profile-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 28px;
+}
+
+.profile-form .input {
+  flex: 1 1 180px;
+  max-width: 260px;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 24px;
+  padding: 24px 0;
+  border-block: 1px solid var(--border);
+}
+
+.stats div {
+  display: flex;
+  flex-direction: column-reverse; /* the number first */
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.stats dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.stats dd {
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.row-value { font-variant-numeric: tabular-nums; }
+.row-value.muted { min-width: 44px; text-align: end; }
+.data-actions { margin-top: 16px; }
+
+@media (max-width: 600px) {
+  .stats { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+}
+
+/* --- a list to choose one thing from -------------------------------------- */
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  text-align: start;
+}
+
+.choice:hover:not(:disabled) { background: var(--surface); }
+
+.choice[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.choice > span:last-child {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.choice .thumbnail {
+  flex: none;
+  width: 88px;
+  border-radius: 6px;
+}
+
+.add-item {
+  display: flex;
+  height: min(620px, calc(100dvh - 82px));
+  flex-direction: column;
+  gap: 12px;
+}
+
+.add-item .modal-header { margin-bottom: 4px; }
+.add-item .modal-actions { margin-top: 4px; }
+.add-item .segmented { align-self: flex-start; }
+
+.add-item-list {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 480px) {
+  .add-item .segmented button {
+    padding: 4px 8px;
+    font-size: 0.8125rem;
+  }
+}
+
+/* --- the engagement model ------------------------------------------------- */
+.model {
+  display: grid;
+  max-width: 560px;
+  gap: 14px;
+}
+
+.model-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.model-current strong { font-weight: 500; }
+
+.model-list {
+  display: grid;
+  gap: 4px;
+  padding-top: 12px;
+}
+
+.model-link { margin-top: 14px; }
+
+.monitor {
+  position: relative;
+  overflow: hidden;
+  margin-bottom: 8px;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.notice + .monitor { margin-top: 16px; }
+
+.monitor video,
+.monitor canvas,
+.monitor .loading {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  object-fit: contain;
+}
+
+.monitor .loading { align-content: center; }
+.stats.plain {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  padding-top: 12px;
+  border-top: 0;
+}
+
+.stats.plain dd { font-size: 1rem; }

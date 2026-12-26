@@ -1,86 +1,66 @@
-import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { useSelector } from 'react-redux';
+import { useCallback } from 'react';
+import { ArrowRight } from 'lucide-react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import useServerData from '../hooks/useServerData';
+import { parseTimestamp } from '../lib/content';
+import { findVideo, getPlaylistById } from '../services/libraryService';
+import { fetchResumeTime } from '../services/watchService';
+import { ContentLinks } from './Cards';
+import {
+  ErrorPage, LoadingPage, Page, PageHeader,
+} from './Page';
 import VideoPlayer from './VideoPlayer';
-import Navbar from './Navbar';
-import '../styles/VideoPlayerPage.css';
 
+/** /video/:videoId and /playlist/:playlistId/video/:videoId, optionally ?t=seconds */
 function VideoPlayerPage() {
   const { playlistId, videoId } = useParams();
-  const navigate = useNavigate();
-  const [videoInfo, setVideoInfo] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  
-  // Get the mode from localStorage (or default to 'pause')
-  //const [mode, setMode] = useState(() => localStorage.getItem('mode') || 'question');
-  const [mode, setMode] = useState('question');
+  const [searchParams] = useSearchParams();
 
-  // Get current playlist information from Redux store
-  const { playlist } = useSelector(state => state.playlist);
+  const requested = Number(searchParams.get('t') ?? NaN);
+  const startAt = requested >= 0 ? requested : null;
 
-  useEffect(() => {
-    // If we have the playlist in redux already
-    if (playlist && playlist.playlist_id === parseInt(playlistId, 10)) {
-      const video = playlist.playlist_items.find(
-        item => item.external_id === videoId
-      );
-      
-      if (video) {
-        setVideoInfo({
-          videoId: video.external_id,
-          subject: video.subject,
-          videoDuration: video.length,
-        });
-        setLoading(false);
-        return;
-      }
-    }
-    
-    // If we don't have the video info, redirect to the playlist page
-    // The user can select the video properly from there
-    navigate(`/playlist/${playlistId}`);
-  }, [playlistId, videoId, playlist, navigate]);
+  const load = useCallback(async () => {
+    const [video, playlist] = await Promise.all([
+      findVideo(videoId), playlistId ? getPlaylistById(playlistId) : null,
+    ]);
+    if (!video) throw new Error('It may have been removed, or you cannot see it with this account.');
+    const resumeTime = startAt === null
+      ? await fetchResumeTime(video.external_id, parseTimestamp(video.length)) : 0;
+    return { video, playlist, resumeTime };
+  }, [playlistId, videoId, startAt]);
+  const { data, error, isLoading } = useServerData(load);
 
-  if (loading) {
-    return (
-      <div className="loading-container">
-        <div className="loading-spinner"></div>
-        <p>Loading video...</p>
-      </div>
-    );
-  }
+  if (isLoading) return <LoadingPage message="Loading video" />;
 
-  if (error) {
-    return (
-      <div className="error-container">
-        <h2>Error</h2>
-        <p>{error}</p>
-        <button onClick={() => navigate(`/playlist/${playlistId}`)}>
-          Back to Playlist
-        </button>
-      </div>
-    );
-  }
+  const playlist = data?.playlist;
+  const back = playlist
+    ? { to: `/playlist/${playlistId}`, label: playlist.playlist_name }
+    : { to: '/dashboard', label: 'Dashboard' };
+  if (error) return <ErrorPage title="Video not found" error={error.message} back={back} />;
+
+  const { video, resumeTime } = data;
+  const items = playlist?.playlist_items || [];
+  const position = items.findIndex((item) => item.external_id === video.external_id);
+  const next = position === -1 ? null : items[position + 1];
+
   return (
-    <div className="video-player-page">
-      <div style={{ padding: '20px' }}>
-        <Navbar />
-      </div>
-      <div className="video-player-content">
-        <button className="back-button" onClick={() => navigate(`/playlist/${playlistId}`)}>
-          ← Back to Playlist
-        </button>
-        
-        {videoInfo && (
-          <VideoPlayer 
-            mode={mode}
-            lectureInfo={videoInfo}
-            userInfo={{ name: 'Test User', profile: 'default' }}
-          />
+    <Page>
+      <PageHeader title={video.video_name} back={back}>
+        <ContentLinks videoId={video.external_id} className="button" />
+        {next && (
+          <Link to={`/playlist/${playlistId}/video/${next.external_id}`} title={next.video_name} className="button">
+            Next video
+            <ArrowRight aria-hidden />
+          </Link>
         )}
-      </div>
-    </div>
+      </PageHeader>
+      <VideoPlayer
+        key={`${video.external_id}-${startAt}`}
+        video={video}
+        startTime={startAt ?? resumeTime}
+        isResumed={resumeTime > 0}
+      />
+    </Page>
   );
 }
 

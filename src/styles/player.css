@@ -1,0 +1,225 @@
+.player {
+  display: grid;
+  gap: 24px;
+}
+
+.player.with-timeline { grid-template-columns: minmax(0, 1fr) 360px; }
+
+.player-video {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.player-controls {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+  grid-column: 1 / -1;
+}
+
+/* --- questions and summary next to the video ------------------------------ */
+.timeline {
+  display: flex;
+  overflow: hidden;
+  height: 0; /* as tall as the video, however long the list is */
+  min-height: 100%;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.timeline-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+}
+
+.timeline-header .segmented button {
+  min-height: 30px;
+  padding: 3px 10px;
+  font-size: 0.875rem;
+}
+
+.timeline-status {
+  padding: 0 14px 10px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.timeline-list {
+  overflow-y: auto;
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.timeline-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: none;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  text-align: start;
+}
+
+.timeline-item .time {
+  min-width: 40px;
+  line-height: 1.55;
+}
+
+.timeline-item:hover { background: var(--surface); }
+.timeline-item:focus-visible { outline-offset: -2px; }
+.timeline-item.past { color: var(--muted); }
+.timeline-item.next { background: var(--surface); }
+
+.timeline-item.current {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.timeline-item.current .time { color: var(--accent); }
+
+.timeline-item svg {
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.timeline-item[aria-expanded='true'] svg { transform: rotate(180deg); }
+
+.timeline-details {
+  padding: 4px 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.timeline-details p {
+  padding: 4px 14px 8px;
+  font-size: 0.9375rem;
+}
+
+.timeline-details .timeline-item { color: var(--muted); }
+.timeline-details .timeline-item.current { color: var(--ink); }
+
+/* --- attention tracking --------------------------------------------------- */
+.attention {
+  display: grid;
+  gap: 14px;
+}
+
+.attention-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.camera {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.dot.on { background: var(--good); }
+.dot.problem { background: var(--bad); }
+
+summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.9375rem;
+}
+
+summary:hover { color: var(--ink); }
+
+.attention-details {
+  display: grid;
+  max-width: 720px;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 24px 40px;
+  padding-top: 18px;
+}
+
+.readings {
+  display: grid;
+  gap: 6px;
+  font-size: 0.9375rem;
+}
+
+.readings div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.readings dt { color: var(--muted); }
+
+.readings dd {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+/* --- questions over the video --------------------------------------------- */
+.modal-question {
+  margin-bottom: 20px;
+  line-height: 1.4;
+}
+
+.modal-text { margin: 8px 0 20px; }
+.modal .dont-know { margin-top: 10px; }
+.verdict.correct { color: var(--good); }
+.verdict.incorrect { color: var(--bad); }
+
+/* --- focus chart ---------------------------------------------------------- */
+.focus-history {
+  display: grid;
+  gap: 24px;
+}
+
+.focus-chart {
+  display: grid;
+  gap: 12px;
+}
+
+.focus-chart-plot {
+  position: relative;
+  height: 280px;
+}
+
+.focus-chart table {
+  margin-top: 12px;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-chart th,
+.focus-chart td {
+  padding: 6px 24px 6px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+}
+
+@media (max-width: 900px) {
+  .player.with-timeline { grid-template-columns: minmax(0, 1fr); }
+
+  .timeline {
+    height: 380px;
+    min-height: 0;
+  }
+}

@@ -1,152 +1,66 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate, Link, useLocation } from 'react-router-dom';
-import { loginUser, fetchUserInfo } from '../services/api';
-import '../styles/Login.css';
-import { useDispatch } from 'react-redux';
-import { initializeDashboardData } from '../services/dashboardService';
-import { setUserData } from '../redux/userSlice';
-import { setDashboardData } from '../redux/dashboardSlice';
+import { useEffect, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import useSession from '../hooks/useSession';
+import { signIn, signInAsGuest } from '../services/session';
+import { LoadingPage, Page } from './Page';
 
-// DEBUG_MODE is now false so that login checks work.
-const DEBUG_MODE = false;
-
+/** The start page. #/?isGuest=true signs in as a guest right away. */
 function Login() {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const dispatch = useDispatch();
+  const { status, message } = useSession();
+  const { state } = useLocation();
+  const [searchParams] = useSearchParams();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [errorMsg, setErrorMsg] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const [isBusy, setIsBusy] = useState(false);
 
+  const attempt = async (action) => {
+    setIsBusy(true);
+    setProblem(null);
+    try {
+      await action(); // the session changes, which leaves this page
+    } catch (error) {
+      setProblem(error.message);
+      setIsBusy(false);
+    }
+  };
+
+  const wantsGuest = searchParams.get('isGuest') === 'true';
+  const triedGuest = useRef(false);
   useEffect(() => {
+    if (!wantsGuest || status !== 'signed-out' || triedGuest.current) return;
+    triedGuest.current = true;
+    attempt(signInAsGuest);
+  }, [wantsGuest, status]);
 
-    
-    const params = new URLSearchParams(location.search);
-    
-    
-    // Use React Router's location.search for HashRouter
-    if (params.get('isGuest') === 'true') {
-      console.log('Guest login triggered');
-      handleGuestLogin();
-    }
-  }, [location.search]);
+  if (status === 'checking') return <LoadingPage message="Connecting" />;
+  if (status === 'signed-in') return <Navigate to={state?.from || '/dashboard'} replace />;
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    try {
-      const response = await loginUser({ email, password });
-      if (response.status === "success") {
-        
-        // After successful login, load dashboard data
-        const userData = await fetchUserInfo();
-        const dashboardData = await initializeDashboardData(userData);
-
-        // Update Redux store
-        dispatch(setUserData(userData));
-        dispatch(setDashboardData({
-          myGenericVideos: dashboardData.myGenericVideos,
-          otherGenericVideos: dashboardData.otherGenericVideos,
-          myPlaylists: dashboardData.myPlaylists,
-          otherPlaylists: dashboardData.otherPlaylists
-        }));
-
-        navigate('/dashboard');
-      } else {
-        setErrorMsg(response.reason);
-      }
-    } catch (error) {
-      const errMsg = error.reason || error.message || 'An error occurred during login.';
-      setErrorMsg(errMsg);
-    }
-    setLoading(false);
-  };
-
-  const handleGuestLogin = async () => {
-    setLoading(true);
-    // Set the guest credentials
-    const guestEmail = 'g@g.g';
-    const guestPassword = '1';
-    
-    try {
-      const response = await loginUser({ email: guestEmail, password: guestPassword });
-      if (response.status === "success") {
-        // After successful login, load dashboard data
-        const userData = await fetchUserInfo();
-        const dashboardData = await initializeDashboardData(userData);
-
-        // Update Redux store
-        dispatch(setUserData(userData));
-        dispatch(setDashboardData({
-          myGenericVideos: dashboardData.myGenericVideos,
-          otherGenericVideos: dashboardData.otherGenericVideos,
-          myPlaylists: dashboardData.myPlaylists,
-          otherPlaylists: dashboardData.otherPlaylists
-        }));
-
-        navigate('/dashboard');
-      } else {
-        setErrorMsg(response.reason);
-      }
-    } catch (error) {
-      const errMsg = error.reason || error.message || 'An error occurred during guest login.';
-      setErrorMsg(errMsg);
-    }
-    setLoading(false);
-  };
-
+  const isConfirmed = state?.isConfirmed && !problem;
+  const notice = problem || message;
   return (
-    <div className="login-container">
-      <h2>Login</h2>
-      <form onSubmit={handleSubmit} className="login-form">
-        <label>
-          Email:
-          <input 
-            type="email" 
-            value={email} 
-            onChange={(e) => setEmail(e.target.value)} 
-            placeholder="JAR@gmail.com"
-            required 
-          />
-        </label>
-        <label>
-          Password:
-          <input 
-            type="password" 
-            value={password} 
-            onChange={(e) => setPassword(e.target.value)} 
-            required 
-          />
-        </label>
-        {errorMsg && <p className="error">{errorMsg}</p>}
-        <button 
-          type="submit" 
-          disabled={loading}
-          className={`login-form-button ${loading ? 'loading-button' : ''}`}
-        >
-          {loading ? (
-            <>
-              <div className="spinner"></div>
-              <span className="loading-text">Logging in...</span>
-            </>
-          ) : 'Log In'}
-        </button>
+    <Page className="page sign-in">
+      <h1>Sign in</h1>
+      <p className="muted">Turn video lectures into active learning, with quizzes, summaries and focus tracking.</p>
+      {isConfirmed && <p className="notice" role="status">Your email address is confirmed. You can sign in now.</p>}
+      {notice && !isConfirmed && <p className="notice problem" role="alert">{notice}</p>}
+
+      <form className="form" onSubmit={(e) => { e.preventDefault(); attempt(() => signIn(email.trim(), password)); }}>
+        <div className="field">
+          <label htmlFor="email">Email</label>
+          <input id="email" type="email" className="input" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        </div>
+        <div className="field">
+          <label htmlFor="password">Password</label>
+          <input id="password" type="password" className="input" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        </div>
+        <button type="submit" className="button primary" disabled={isBusy}>{isBusy ? 'Signing in' : 'Sign in'}</button>
       </form>
-      <div className="login-options">
-        <p>
-          Don't have an account? <Link to="/register">Register Here</Link>
-        </p>
-        <button 
-          type="button"
-          onClick={handleGuestLogin}
-          disabled={loading}
-          className="guest-login-button"
-        >
-          Continue as Guest
-        </button>
-      </div>
-    </div>
+
+      <p className="or">or</p>
+      <button type="button" className="button" disabled={isBusy} onClick={() => attempt(signInAsGuest)}>Continue as guest</button>
+      <p className="muted">New here? <Link to="/register">Create an account</Link></p>
+    </Page>
   );
 }
 
