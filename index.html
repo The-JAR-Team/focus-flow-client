@@ -9,16 +9,29 @@
 
 
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/focus-flow-client/assets/favi-jEElenJQ.png" />
+    <link rel="icon" type="image/png" href="/focus-flow-client/favi.png" />
 
     <meta name="description" content="Hopa! let's get Focus" />
 
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Focus Flow</title>
-    <script type="module" crossorigin src="/focus-flow-client/assets/index-C-FaDZ7c.js"></script>
-    <link rel="stylesheet" crossorigin href="/focus-flow-client/assets/index-CmLskFmB.css">
+    <script id="theme">
+      // Set the theme before anything is painted. src/hooks/useTheme.js takes over from here.
+      (function () {
+        var choice;
+        try {
+          choice = JSON.parse(localStorage.getItem('focusflow-client:settings')).theme;
+        } catch (e) { /* nothing saved yet */ }
+        if (choice !== 'light' && choice !== 'dark') {
+          choice = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = choice;
+      })();
+    </script>
+    <script type="module" crossorigin src="/focus-flow-client/assets/index-Bg4Bs1MJ.js"></script>
+    <link rel="stylesheet" crossorigin href="/focus-flow-client/assets/index-CrjevNWm.css">
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"></div>
   </body>
 </html>
